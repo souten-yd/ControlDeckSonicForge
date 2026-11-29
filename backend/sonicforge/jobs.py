@@ -7,6 +7,7 @@ import os
 import shutil
 import time
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,56 @@ from .host.client import ControlDeckHostClient, HostApiError, HostIdentity
 from .host.files import commit_file
 from .workers import WorkerError, WorkerResult, execute, route
 from . import tts_models
+
+
+class ResourceWaitError(WorkerError):
+    """GPU の順番待ちが、貸し出しに至らずに終わった。
+
+    以前は `GPU resource request ended: expired` という英語の文を
+    worker_failed として残していたので、画面には「生成が失敗した」としか
+    出せなかった。待ちが切れたのか断られたのかを符号で運ぶ。
+    """
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+# 待ちの間、Host へ問い合わせが続けて失敗してもよい回数。
+#
+# 1 回の時間切れで失敗にすると、Host が別の仕事（LLM の退避など）で数秒
+# 返事を返せないだけで、順番待ちそのものが捨てられる。1 秒おきに尋ねるので
+# 30 回で約 30 秒。それを超えて届かないなら Host が落ちている。
+RESOURCE_POLL_FAILURE_LIMIT = 30
+
+
+def wait_info(status: dict[str, Any]) -> dict[str, Any]:
+    """Resource Broker の返事から、画面に出す「待ち」を取り出す。
+
+    理由は enum のまま運ぶ。日本語・英語の文は画面の辞書が持つ（生の英語を
+    result.message に入れると、そのまま画面に出てしまう）。場所をふさいでいる
+    相手は owner の名前だけを渡し、量や内部の ID は出さない。
+    """
+    info: dict[str, Any] = {"reason": str(status.get("reason") or "queue_position")}
+    position = status.get("queue_position")
+    if isinstance(position, int) and position >= 1:
+        info["queue_position"] = position
+    eta = status.get("eta_sec")
+    if isinstance(eta, (int, float)) and eta >= 0:
+        info["eta_sec"] = int(eta)
+        confidence = status.get("eta_confidence")
+        if confidence in {"measured", "estimated", "low"}:
+            info["eta_confidence"] = confidence
+    blocking = status.get("blocking")
+    if isinstance(blocking, list):
+        owners = []
+        for item in blocking[:8]:
+            owner = item.get("owner") if isinstance(item, dict) else None
+            if isinstance(owner, str) and owner:
+                owners.append(owner.split(":", 1)[0][:64])
+        if owners:
+            info["blocking"] = sorted(set(owners))
+    return info
 
 
 # Host が進捗を受け取る条件。2Hz を超えず、後戻りしないこと。
@@ -127,6 +178,42 @@ class JobManager:
         # Heavy workers are intentionally serialized in the first production baseline.
         # Cross-application admission still belongs to ControlDeck Resource Broker.
         self.process_lock = asyncio.Semaphore(1)
+        # process_lock を待っている job。画面に「何番目か」を出すために持つ。
+        self._local_queue: list[str] = []
+
+    @asynccontextmanager
+    async def serialized(self, job_id: str):
+        """重い worker を 1 本ずつ流す。待つあいだは、待っていることを job に書く。
+
+        以前は `async with process_lock` だけで、前の仕事を待っている job も
+        state は running・進捗は 1% のままだった。画面からは「動いているのに
+        進まない」としか見えない。待ちの理由と順番を result.wait に載せる。
+        """
+        waited = False
+        if self.process_lock.locked():
+            waited = True
+            self._local_queue.append(job_id)
+            await self._publish_local_queue()
+        try:
+            await self.process_lock.acquire()
+        finally:
+            if waited:
+                if job_id in self._local_queue:
+                    self._local_queue.remove(job_id)
+        try:
+            if waited:
+                await self._set(job_id, result={})
+                await self._publish_local_queue()
+            yield
+        finally:
+            self.process_lock.release()
+
+    async def _publish_local_queue(self) -> None:
+        for index, waiting in enumerate(list(self._local_queue), start=1):
+            await self._set(
+                waiting,
+                result={"wait": {"reason": "local_queue", "queue_position": index}},
+            )
 
     def create(self, request: dict, *, hosted: HostedExecution | None = None) -> Job:
         request = self._apply_tts_preferences(request)
@@ -366,7 +453,11 @@ class JobManager:
         task = request["task"]
         engine = request.get("routing", {}).get("engine")
         # 音楽だけが GPU を占有する。他は同居する。
-        is_music = not (task.startswith(("speech.", "audio.")))
+        #
+        # 以前は「speech. でも audio. でもないもの」を音楽としていた。それだと
+        # 新しい task を足した途端に、測ってもいないのに 20 GiB・占有で申告される。
+        # 音楽は名前で名指しし、知らない task は見積りが無いと言って断る。
+        is_music = task.startswith("music.")
         if task == "speech.tts.synthesize" and engine == "tts.gpt-sovits":
             # 実測 1,612,531,200 bytes（R9700 / gfx1201、3 回目）。
             peak = 1_612_531_200
@@ -384,6 +475,10 @@ class JobManager:
             peak = 4 * 1024**3          # CPU 経路なので lease は取らない
             runtime = 180
             residency = "sonicforge:stable-audio-3"
+        elif not is_music:
+            raise WorkerError(
+                f"no measured GPU estimate for task {task}; add one before routing it to the GPU"
+            )
         else:
             # 実測（2026-09-06、gfx1201 / R9700、GPU 単独占有、30 秒の生成）:
             #   上限なし              19,663 MiB（2 分 46 秒）
@@ -485,6 +580,7 @@ class JobManager:
         if not isinstance(request_id, str):
             raise WorkerError("ControlDeck did not return a resource request ID")
         execution.resource_request_id = request_id
+        failures = 0
         while True:
             if status.get("state") == "granted":
                 lease_id = status.get("lease_id")
@@ -499,25 +595,43 @@ class JobManager:
                 await self.host_client.lease_action(
                     execution.identity, lease_id, "activate"
                 )
+                # 待ちの表示を消す。残すと、貸し出されたあとも最初の進捗が
+                # 来るまで画面は「順番待ち」のままになる。
+                await self._set(job_id, progress=0.03, result={})
                 return asyncio.create_task(
                     self._renew_lease(execution),
                     name=f"sonicforge-lease-{job_id}",
                 )
-            if status.get("state") in {"rejected", "canceled", "expired"}:
-                raise WorkerError(
-                    f"GPU resource request ended: {status.get('state')}"
+            if status.get("state") == "canceled":
+                raise asyncio.CancelledError
+            if status.get("state") == "expired":
+                raise ResourceWaitError(
+                    "resource_wait_expired",
+                    "The wait for a GPU lease timed out before it was granted",
+                )
+            if status.get("state") == "rejected":
+                raise ResourceWaitError(
+                    "resource_rejected", "ControlDeck rejected the GPU request"
                 )
             await self._set(
                 job_id,
                 progress=0.02,
-                result={
-                    "message": f"Waiting for GPU: {status.get('reason') or 'queue'}"
-                },
+                # message は Host の Jobs 画面向け。理由の enum は入れない
+                # （そのまま画面に出るため）。こちらの画面は wait を読む。
+                result={"message": "Waiting for GPU", "wait": wait_info(status)},
             )
             await asyncio.sleep(1.0)
-            status = await self.host_client.resource_status(
-                execution.identity, request_id
-            )
+            try:
+                status = await self.host_client.resource_status(
+                    execution.identity, request_id
+                )
+                failures = 0
+            except HostApiError as exc:
+                # 並んでいる間の一時的な不達で、順番待ちごと捨てない。
+                transient = exc.code == "host_unreachable" or exc.status_code >= 500
+                failures += 1
+                if not transient or failures >= RESOURCE_POLL_FAILURE_LIMIT:
+                    raise
 
     async def _renew_lease(self, execution: HostedExecution) -> None:
         assert self.host_client is not None
@@ -1002,7 +1116,7 @@ class JobManager:
                 )
 
             if request.get("task") == "speech.localization.batch":
-                async with self.process_lock:
+                async with self.serialized(job_id):
                     batch_result = await self._run_localization_batch(
                         job_id, request, work_dir, progress
                     )
@@ -1018,7 +1132,7 @@ class JobManager:
                 )
                 return
 
-            async with self.process_lock:
+            async with self.serialized(job_id):
                 result = await execute(
                     self.settings,
                     self._with_vram_budget(request, execution),
@@ -1072,7 +1186,7 @@ class JobManager:
                 job_id,
                 state="failed",
                 progress=1.0,
-                error_code="worker_failed",
+                error_code=getattr(exc, "code", None) or "worker_failed",
                 error_message=str(exc)[:FAILURE_MESSAGE_CHARS],
             )
         except HostApiError as exc:

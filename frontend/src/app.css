@@ -1,0 +1,5 @@
+/* SonicForge だけの見た目。共通のものは kit/kit.css に置く（ここへ足す前に、キットに足すべきかを考える）。 */
+.sf-clamp { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+#app[aria-busy="true"] #root { display: none; }
+details > summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; }
+details > .fk-pre { margin-top: 6px; }

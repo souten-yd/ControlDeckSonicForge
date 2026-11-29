@@ -16,7 +16,7 @@ from .db import Job
 from .edge_protocol import AudioFrame, EdgeProtocolError, SequenceTracker, STREAM_MIC, STREAM_SPEAKER
 from .host.ai_stream import stream_text
 from .host.client import HostApiError, HostIdentity
-from .live_api import _select_format, _wav_mono_pcm
+from .live_api import select_format, wav_mono_pcm
 from .live_session_resources import LiveSessionResources
 from .pipeline_schema import AudioFormat, EdgeDeviceDescriptor, PipelineStage
 from .streaming_text import speech_chunks
@@ -97,8 +97,8 @@ def _formats(hello: LiveV2Hello) -> tuple[AudioFormat, AudioFormat]:
             AudioFormat(codec="pcm_s16le", rate=24000, channels=1, frame_ms=20),
         )
     return (
-        _select_format(hello.device.audio.input, output=False),
-        _select_format(hello.device.audio.output, output=True),
+        select_format(hello.device.audio.input, output=False),
+        select_format(hello.device.audio.output, output=True),
     )
 
 
@@ -150,7 +150,7 @@ async def _send_pcm_chunk(
     sequence: int,
     sample_clock: int,
 ) -> tuple[int, int]:
-    pcm = _wav_mono_pcm(path, fmt.rate)
+    pcm = wav_mono_pcm(path, fmt.rate)
     samples_per_frame = max(1, round(fmt.rate * fmt.frame_ms / 1000))
     bytes_per_frame = samples_per_frame * 2
     async with send_lock:

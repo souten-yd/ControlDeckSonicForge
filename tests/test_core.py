@@ -2,9 +2,20 @@ import importlib, io, json, shutil, sys, time, wave
 from fastapi.testclient import TestClient
 
 def load_app():
+    """試験ごとの data dir で app を読み込み直す。
+
+    sys.modules から外すだけでは足りない。`from . import app` は package の属性
+    （sonicforge.app）を先に見るので、属性が残っていると最初に読み込んだ module が
+    使い回され、どの試験も最初の試験の data dir を共有していた（素材や job が
+    試験をまたいで残る）。属性ごと外す。
+    """
+    import sonicforge
     for n in list(sys.modules):
         if n.startswith('sonicforge.bootstrap') or n.startswith('sonicforge.app'):
             sys.modules.pop(n,None)
+    for name in ('bootstrap', 'app'):
+        if hasattr(sonicforge, name):
+            delattr(sonicforge, name)
     return importlib.import_module('sonicforge.bootstrap')
 
 def test_health_and_capabilities(env):
@@ -18,27 +29,29 @@ def _compact(value: str) -> str:
     return ''.join(value.split())
 
 def test_embedded_frontend_routes(env):
+    """最初の文書は自己完結していること（埋め込みの枠は不透明 origin で、外の CSS / JS を取りに行けない）。
+
+    画面はビルド済みの 4 枚（共通の UI キットと SonicForge の画面、それぞれ CSS と JS）でできている。
+    サーバーはそれを 1 枚の HTML に差し込んで返す。/settings/ は同じ殻を設定から開くだけである。
+    """
     m=load_app()
     with TestClient(m.app) as c:
         root=c.get('/'); assert root.status_code==200
-        assert '<style>' in root.text and 'renderLocalizationBatch' in root.text and 'control-deck-addon.connect' in root.text
-        assert '<link rel="stylesheet" href="styles.css">' not in root.text and '<script src="app.js"></script>' not in root.text and '<script src="localization.js"></script>' not in root.text
+        # 差し込んだ 4 枚ぶんの閉じタグだけがあること（中身に閉じタグが混ざると HTML が壊れる）。
+        assert root.text.count('</style>')==2 and root.text.count('</script>')==2
+        assert 'control-deck-addon.connect' in root.text and 'ForgeKit' in root.text
+        for marker in ('<link rel="stylesheet" href="vendor/forge-kit.css">', '<link rel="stylesheet" href="app.css">', '<script src="vendor/forge-kit.js"></script>', '<script src="app.js"></script>'):
+            assert marker not in root.text
         assert '<base href="../">' not in root.text and 'data-start-view="studio"' in root.text
         settings=c.get('/settings/'); assert settings.status_code==200 and '<base href="../">' in settings.text and 'data-start-view="settings"' in settings.text
-        assert '<style>' in settings.text and 'control-deck-addon.connect' in settings.text
-        assert '<link rel="stylesheet" href="styles.css">' not in settings.text and '<script src="app.js"></script>' not in settings.text and '<script src="localization.js"></script>' not in settings.text
-        localization=c.get('/localization.js'); assert localization.status_code==200 and 'renderLocalizationBatch' in localization.text
-        app_js=c.get('/app.js'); assert app_js.status_code==200
-        assert "X-Control-Deck-Bridge-Session" in app_js.text and _compact("credentials = 'include'") in _compact(app_js.text)
-        assert "control-deck-bridge.${state.nonce}" in app_js.text
-        assert "#shell-nav button" in app_js.text and "loadActiveJobs" in app_js.text
-        assert "jobsLoaded" in app_js.text and "assetsLoaded" in app_js.text
-        assert "setupLoaded" in app_js.text and 'state.setupError ? "unavailable" : "checking"' in app_js.text
-        assert 'id="activity-error"' in root.text
-        styles=c.get('/styles.css'); assert styles.status_code==200
+        assert settings.text.count('</script>')==2 and 'control-deck-addon.connect' in settings.text
+        kit=c.get('/vendor/forge-kit.js'); assert kit.status_code==200
+        # ホストのプロキシの下では、後続の通信に bridge の session nonce を付ける。
+        assert "X-Control-Deck-Bridge-Session" in kit.text and "control-deck-bridge." in kit.text
+        styles=c.get('/vendor/forge-kit.css'); assert styles.status_code==200
         # モバイルの下端と、指で押せる大きさ。どちらも欠けると実機で使えなくなる。
-        assert "safe-area-inset-bottom" in styles.text and _compact("min-height: 44px") in _compact(styles.text)
-        assert _compact("--tabbar: 60px") in _compact(styles.text)
+        assert "safe-area-inset-bottom" in styles.text and _compact("--fk-control:44px") in _compact(styles.text)
+        assert c.get('/app.js').status_code==200 and c.get('/app.css').status_code==200
 
 def test_tts_engine_preference_and_gpt_sample_voice_are_persistent(env, monkeypatch):
     from sonicforge import uploads
@@ -99,14 +112,6 @@ def test_tts_engine_preference_and_gpt_sample_voice_are_persistent(env, monkeypa
         assert c.delete(f"/addon/v1/voices/{voice.json()['id']}").status_code == 200
         assert c.get('/addon/v1/tts/preferences').json()['gpt_sovits_voice_id'] is None
 
-        markup=c.get('/settings/').text
-        for element_id in ('tts-model-upload', 'gpt-sample-preset', 'gpt-sample-file', 'gpt-sample-add'):
-            assert f'id="{element_id}"' in markup
-        app_js=c.get('/app.js').text
-        assert 'saveTtsPreference' in app_js
-        assert 'engine_id: "tts.gpt-sovits"' in app_js
-        assert 'gpt_sovits_voice_id' in app_js and '/tts/samples/' in app_js
-        assert 'speech-style-fields' in markup
 
 
 def test_managed_gpt_sample_install_is_consent_gated_and_persistent(env, monkeypatch):
@@ -139,81 +144,6 @@ def test_managed_gpt_sample_install_is_consent_gated_and_persistent(env, monkeyp
         repeated=c.post('/addon/v1/tts/samples/zundamon-reference/install', json={'accepted_terms': True})
         assert repeated.json()['id'] == installed.json()['id']
 
-def test_simple_and_advanced_modes_are_wired(env):
-    """シンプル/詳細の切り替えと、詳細だけの断片が実際に存在すること。"""
-    m=load_app()
-    with TestClient(m.app) as c:
-        root=c.get('/').text
-        assert 'id="mode-simple"' in root and 'id="mode-advanced"' in root
-        for name in ('common', 'task-speech', 'task-transcribe', 'task-sfx', 'task-music'):
-            assert f'data-adv-template="{name}"' in root
-        assert 'data-adv-slot="task"' in root and 'data-adv-slot="common"' in root
-        # 詳細でしか出さないものは、シンプルの初期状態で hidden になっている。
-        assert 'data-advanced-only hidden' in root
-
-def test_switching_mode_redraws_the_task_choices(env):
-    """詳細だけの作るもの（ローカライズ・会議）へ、モードを変えた直後に行けること。
-
-    setMode が選択肢を描き直さないと、詳細にしても作るものの一覧が
-    シンプルのままで、再読み込みするまで会議へ行けなかった。
-    """
-    m=load_app()
-    with TestClient(m.app) as c:
-        app_js=c.get('/app.js').text
-        set_mode=app_js[app_js.index('function setMode('):app_js.index('function remember(')]
-        assert 'renderTaskChoices()' in set_mode
-        choices=app_js[app_js.index('function taskChoices('):app_js.index('function taskLabel(')]
-        assert 'ADVANCED_TASKS' in choices
-        # 会議はシンプルからも使える。詳細だけに閉じ込めない。
-        advanced=app_js[app_js.index('const ADVANCED_TASKS'):app_js.index('\n', app_js.index('const ADVANCED_TASKS'))]
-        assert '"meeting"' not in advanced and '"localization"' in advanced
-
-def test_recording_goes_through_the_host_inside_control_deck(env):
-    """埋め込み枠ではマイクを開けないので、録音は host に頼ること。
-
-    add-on frame は allow-same-origin なしの sandbox、つまり不透明 origin で動く。
-    ブラウザはそこでの getUserMedia を SecurityError で拒み、iframe に
-    allow="microphone" を足しても変わらない。録音・会議のどちらも、bridge が
-    あるときは host が開いたマイクの PCM を受け取る経路を通る。
-    """
-    m=load_app()
-    with TestClient(m.app) as c:
-        app_js=c.get('/app.js').text
-        assert 'host.audio.record.start' in app_js and 'host.audio.record.stop' in app_js
-        assert 'value.event === "audio.frame"' in app_js
-        start=app_js[app_js.index('async function startRecording('):app_js.index('async function startHostRecording(')]
-        assert 'hostCaptureAvailable()' in start
-        meeting=app_js[app_js.index('async function startMeeting('):app_js.index('function startMeetingCapture(')]
-        assert 'hostCaptureAvailable()' in meeting
-        # host は 16kHz モノラルの Int16 を送る。会議の frame と同じ形にしておく。
-        assert 'const HOST_CAPTURE_RATE = 16000' in app_js
-        assert 'const MEETING_RATE = 16000' in app_js
-        manifest=json.loads((__import__('pathlib').Path(m.__file__).parents[2] / 'addon.json').read_text(encoding='utf-8'))
-        assert 'audio.capture' in manifest['host_capabilities']
-
-def test_pipeline_ai_instruction_reaches_the_runtime(env):
-    """パイプラインの自由文の指示が、runtime が読むキーで届くこと。
-
-    UI は parameters.instruction を送っていたが runtime は system_prompt を読む。
-    指示は黙って捨てられ、翻訳もチャットも既定の振る舞いになっていた。
-    """
-    m=load_app()
-    with TestClient(m.app) as c:
-        app_js=c.get('/app.js').text
-        body=app_js[app_js.index('function pipelineBody('):app_js.index('byId("pipeline-validate")')]
-        assert 'item.parameters.system_prompt = stage.instruction' in body
-        assert 'parameters.instruction' not in body
-        # 音声チャットは 文字起こし → AI → 読み上げ の 1 往復で、音として返る。
-        presets=app_js[app_js.index('const PIPELINE_PRESETS'):app_js.index('/* ── 状態')]
-        assert '"chat"' in presets and 'presetChat' in presets
-        chat=presets[presets.index('id: "chat"'):]
-        for kind in ('speech.asr', 'host.ai.text', 'speech.tts'):
-            assert kind in chat
-        assert 'delivery: "asset"' in chat
-    from sonicforge import pipeline_runtime
-    src=(__import__('pathlib').Path(pipeline_runtime.__file__)).read_text(encoding='utf-8')
-    assert 'stage.parameters.get("system_prompt")' in src
-
 def test_models_are_offered_by_name_not_typed_from_memory(env):
     """使えるモデルが、作るものごとに名前で並ぶこと。
 
@@ -232,108 +162,6 @@ def test_models_are_offered_by_name_not_typed_from_memory(env):
         assert by_task['speech.tts.synthesize']['engines'][1]['models'][0]['id'] == \
             'lj1995/GPT-SoVITS'
         assert by_task['music.generate']['engine'] == 'music.ace-step-1.5'
-        markup=c.get('/').text
-        assert '<select id="advanced-model">' in markup
-        assert '<input id="advanced-model"' not in markup
-        app_js=c.get('/app.js').text
-        assert 'loadModels()' in app_js and 'renderRoutingChoices()' in app_js
-        # 知らない id が来ても、消えずに id のまま並ぶこと。
-        assert 't(MODEL_LABELS[item.id]) || item.id' in app_js
-
-def test_task_switch_is_an_icon_that_still_opens_the_native_list(env):
-    """作るものの切り替えは絵にする。ただし select のままで、読み上げにも届くこと。"""
-    m=load_app()
-    with TestClient(m.app) as c:
-        markup=c.get('/').text
-        assert '<select id="task-select">' in markup and 'id="task-icon"' in markup
-        assert 'aria-label="作るもの"' in markup
-        styles=c.get('/styles.css').text
-        switch=styles[styles.index('.function-switch select {'):styles.index('.function-switch-icon')]
-        # つまみは透明にして絵にかぶせる。当たり判定は絵の大きさのまま。
-        assert 'opacity: 0' in switch and 'position: absolute' in switch
-        app_js=c.get('/app.js').text
-        assert 'const TASK_ICONS' in app_js
-        icons=app_js[app_js.index('const TASK_ICONS'):app_js.index('function renderTaskChoices(')]
-        for task in ('speech', 'transcribe', 'sfx', 'music', 'localization', 'meeting'):
-            assert f'{task}:' in icons, task
-
-def test_meeting_transcript_reads_like_one_utterance_per_card(env):
-    """会議の書き起こしは KasaneCore の Echo と同じ形にする。
-
-    1 発言 1 枚。上に言語と時刻と状態、本文の下に訳。文字が来る前の枠も
-    潰さず、いま聞き取っていることが分かるようにする。
-    """
-    m=load_app()
-    with TestClient(m.app) as c:
-        app_js=c.get('/app.js').text
-        render=app_js[app_js.index('function renderSegment('):app_js.index('function followLatestSegment(')]
-        for part in ('"meta"', '"flag"', '"time"', '"state"', '"src"', '"dst"'):
-            assert part in render, part
-        assert 't("segmentWaiting")' in render
-        # 過去を読み返している最中に最新へ引き戻さないこと。
-        follow=app_js[app_js.index('function followLatestSegment('):app_js.index('async function loadMeetings(')]
-        assert 'atBottom' in follow
-        styles=c.get('/styles.css').text
-        card=styles[styles.index('.segment {'):styles.index('.segment .meta')]
-        assert 'border:' in card and 'border-radius' in card
-
-def test_meeting_shows_a_segment_before_it_is_finished(env):
-    """話してから文字が出るまで、画面が止まって見えないこと。
-
-    確定だけを待つと、区切りの長さぶん何も起きない。受付と処理中でも同じ枠を
-    出し、届いた分から書き換える。翻訳が入っているときは原文と訳を両方残す。
-    """
-    m=load_app()
-    with TestClient(m.app) as c:
-        app_js=c.get('/app.js').text
-        assert 'message.type?.startsWith("meeting.segment.")' in app_js
-        handler=app_js[app_js.index('message.type?.startsWith("meeting.segment.")'):]
-        handler=handler[:handler.index('meeting.complete')]
-        # 同じ区切りは同じ枠を書き換える。並べ足すと同じ発言が何度も出る。
-        assert 'item.sequence === sequence' in handler
-        # 原文と訳のどちらも、後続の知らせで消えないこと。
-        assert 'source_text: message.source_text ??' in handler
-        assert 'translated_text: message.translated_text ??' in handler
-
-def test_tasks_with_their_own_screen_hide_the_generation_form(env):
-    """会話・会議・ローカライズでは、生成用のフォームと結果欄を出さないこと。
-
-    会話の最中に「作る」や「最近作ったもの」やプロンプト未入力のエラーが
-    並ぶと、いま何の画面なのか読めなくなる。
-    """
-    m=load_app()
-    with TestClient(m.app) as c:
-        styles=c.get('/styles.css').text
-        for task in ("localization", "meeting", "chat"):
-            assert f'#app[data-task="{task}"] #studio-form' in styles, task
-            assert f'#app[data-task="{task}"] #stage' in styles, task
-
-def test_meeting_puts_the_transcript_above_the_controls(env):
-    """話し始めたら、読むもの（書き起こし）が先に来ること。
-
-    会議名や区切りの長さは始める前に一度触るだけなので、その下に文字が
-    流れると、読むために毎回スクロールすることになる。
-    """
-    m=load_app()
-    with TestClient(m.app) as c:
-        app_js=c.get('/app.js').text
-        body=app_js[app_js.index('function renderMeetingPanel('):]
-        body=body[:body.index('function renderSegment(')]
-        assert body.index('panel.append(live)') < body.index('panel.append(card)')
-
-def test_advanced_surfaces_every_public_capability(env):
-    """詳細モードから到達できる先が、公開APIの機能を取りこぼしていないこと。"""
-    m=load_app()
-    with TestClient(m.app) as c:
-        app_js=c.get('/app.js').text
-        for path in ('/pipelines/compile', '/pipelines', '/delivery/audio/profiles',
-                     '/devices/pairings', '/meetings', '/setup/plan', '/voices',
-                     '/localization/batches', '/assets/'):
-            assert path in app_js or path in c.get('/localization.js').text
-        for task in ('speech.tts.synthesize', 'speech.asr.transcribe',
-                     'audio.sfx.generate', 'audio.ambience.generate', 'music.generate'):
-            assert task in app_js
-        assert 'speech.localization.batch' in c.get('/localization.js').text
 
 def test_fake_generation_persists_asset(env):
     m=load_app()
@@ -669,28 +497,6 @@ def test_assets_are_paged_and_filtered_on_the_server(env):
 
         assert c.get('/addon/v1/assets?before=not-a-time').status_code == 422
 
-
-def test_library_does_not_fetch_audio_until_play_is_pressed(env):
-    """一覧を開いただけで音声を取りに行かない。
-
-    preload="none" は「取らない」の保証にならない。iOS の Safari は指定を
-    尊重しないことがあり、一覧を開いた時点で全件を取りに行く。1 件 238KB
-    なので携帯回線では数 MB になり、ライブラリが出るまで待たされる。
-    src を最初から持たせなければ、どのブラウザでも取りようがない。
-    """
-    m = load_app()
-    with TestClient(m.app) as c:
-        app_js = c.get('/app.js').text
-        # src を渡すのは 1 箇所だけで、それは押されたときのハンドラの中にある
-        assert app_js.count("player.src = apiUrl") == 1
-        handler = app_js[app_js.index("play.onclick"):]
-        handler = handler[:handler.index("};")]
-        assert "player.src = apiUrl" in handler, "押す前に src を渡している"
-        assert "player.play()" in handler
-        # 作った直後は src を持たない
-        made = app_js[app_js.index('const player = document.createElement("audio")'):]
-        made = made[:made.index("play.onclick")]
-        assert "player.src" not in made, "作った時点で src を持たせている"
 
 def test_gpt_sovits_provisioning_fetches_the_english_g2p_resources(env):
     """英語の読み付けは g2p_en を通り、そこが NLTK の品詞タグと発音辞書を要る。

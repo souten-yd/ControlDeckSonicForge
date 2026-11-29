@@ -71,7 +71,7 @@ class PromptAwarePipelineRuntime(PipelineRuntime):
             lease_renew = await self.jobs._acquire_resource(job_id, request, execution)
 
         try:
-            async with self.jobs.process_lock:
+            async with self.jobs.serialized(job_id):
                 result = await execute(self.settings, request, stage_dir, progress)
         finally:
             if lease_renew is not None:

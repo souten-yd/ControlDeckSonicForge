@@ -108,6 +108,32 @@ def _feature_manifest(version: str) -> dict[str, object]:
     }
 
 
+# 配るのは、サーバーが実際に返すビルド済みのファイルだけ。
+#
+# frontend/ にはソース（kit/・src/）とビルドの道具も置いてある。フォルダごと
+# 入れると、配布物に要らないものが混ざる。
+FRONTEND_FILES = (
+    "index.html",
+    "app.js",
+    "app.css",
+    "vendor/forge-kit.js",
+    "vendor/forge-kit.css",
+    "vendor/forge-kit.json",
+)
+
+
+def _stage_frontend(work: Path) -> Path:
+    staged = work / "frontend"
+    for name in FRONTEND_FILES:
+        source = ROOT / "frontend" / name
+        if not source.is_file():
+            raise SystemExit(f"built frontend file is missing: frontend/{name} (run: node frontend/build.mjs)")
+        target = staged / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    return staged
+
+
 # starlette は python_multipart を try 付きの遅延 import で読む。静的解析が拾い損ねると、
 # 音声の取り込みだけが frozen build で 400 になる。明示的に取り込んでおく。
 def main() -> int:
@@ -121,7 +147,7 @@ def main() -> int:
     args.output_dir.mkdir(parents=True, exist_ok=True); name = f"control-deck-sonic-forge-{args.version}-linux-x86_64"
     with tempfile.TemporaryDirectory(prefix="sonicforge-bundle-") as temporary:
         work = Path(temporary); dist = work / "dist"; pyinstaller_argv = _pyinstaller_argv(args.pyinstaller)
-        command = [*pyinstaller_argv, "--noconfirm", "--clean", "--onefile", "--name", "sonicforge-core", "--paths", str(ROOT / "backend"), "--collect-submodules", "sonicforge", "--collect-submodules", "python_multipart", "--distpath", str(dist), "--workpath", str(work / "build"), "--specpath", str(work), "--add-data", f"{ROOT / 'frontend'}:frontend", "--add-data", f"{ROOT / 'schemas'}:schemas", "--add-data", f"{ROOT / 'worker_packs'}:worker_packs", "--add-data", f"{ROOT / 'runtimes'}:runtimes", str(ROOT / "scripts/bundle_entrypoint.py")]
+        command = [*pyinstaller_argv, "--noconfirm", "--clean", "--onefile", "--name", "sonicforge-core", "--paths", str(ROOT / "backend"), "--collect-submodules", "sonicforge", "--collect-submodules", "python_multipart", "--distpath", str(dist), "--workpath", str(work / "build"), "--specpath", str(work), "--add-data", f"{_stage_frontend(work)}:frontend", "--add-data", f"{ROOT / 'schemas'}:schemas", "--add-data", f"{ROOT / 'worker_packs'}:worker_packs", "--add-data", f"{ROOT / 'runtimes'}:runtimes", str(ROOT / "scripts/bundle_entrypoint.py")]
         subprocess.run(command, check=True, cwd=ROOT)
         bundle = work / name; _copy(dist / "sonicforge-core", bundle / "bin/sonicforge-core", 0o755)
         _check_executable(bundle / "bin/sonicforge-core")

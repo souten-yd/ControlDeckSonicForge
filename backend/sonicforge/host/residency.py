@@ -2,7 +2,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .client import ADDON_ID, ControlDeckHostClient, HostApiError, HostIdentity
+from .client import (
+    ADDON_ID,
+    AI_RESIDENCY_TIMEOUT_SEC,
+    ControlDeckHostClient,
+    HostApiError,
+    HostIdentity,
+)
 
 
 @dataclass(frozen=True)
@@ -48,7 +54,14 @@ def _parse(value: dict) -> AiResidencyHold:
 
 
 async def create_ai_hold(client: ControlDeckHostClient, identity: HostIdentity) -> AiResidencyHold:
-    value = await client.request(identity, "POST", f"/{ADDON_ID}/ai/residency/holds", json={})
+    value = await client.request(
+        identity,
+        "POST",
+        f"/{ADDON_ID}/ai/residency/holds",
+        json={},
+        # LLM の cold start を含む。既定の 10 秒では切れる。
+        timeout_sec=AI_RESIDENCY_TIMEOUT_SEC,
+    )
     return _parse(value)
 
 

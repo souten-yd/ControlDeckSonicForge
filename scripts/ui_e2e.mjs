@@ -366,6 +366,11 @@ if (hostPage && run("host")) {
   check("橋: 録音はホストのマイクを使う", (await calls()).some((call) => call.method === "host.audio.record.start") && (await calls()).some((call) => call.method === "host.audio.record.stop"));
 
   // 書き出し先を ControlDeck で選ぶ: 名前は単数形の host.file.export、suggested_name は空にしない
+  // 本編の削除で資産が空になっているので、ここで 1 件作ってから開く。
+  await page.click("[data-purpose='speak']");
+  await page.fill("#speak-text", "書き出し先の確認用です。");
+  await page.click("[data-form='speak'] [data-submit]");
+  await waitResult(page);
   await page.click("[data-nav='library']");
   await page.waitForSelector("[data-asset-id]");
   await page.locator("[data-asset-id] [aria-haspopup='menu']").first().click();

@@ -1302,9 +1302,8 @@ LLM が 22.8 GiB を掴んで処理中のまま、MCP から 30 秒の曲を続�
 ### 実行したこと
 
 - `node frontend/build.mjs --check`（tsc の型検査・日英の辞書の過不足・使っているキーの有無・成果物の鮮度）: 合格。
-- `pytest`: 260 件合格。不合格 16 件は main と同じもの（この確認に使った venv に pytest-asyncio が無く async の
-  試験が走らない 15 件と、subprocess が package を見つけられない 1 件。**SonicForge 自身の venv では未実行**）。
-- `node scripts/ui_e2e.mjs`（fake worker・別ポート・別 data dir）: 166 件合格。PC 1280px と 320px・390px、
+- `pytest`: SonicForge 自身の venv（`.venv`）で 276 件すべて合格（0.7.0 で確認。前に不合格とした 16 件は借りた venv の不備だった）。
+- `node scripts/ui_e2e.mjs`（fake worker・別ポート・別 data dir）: 160 件合格（0.7.0 で再実行。ホスト節が本編で空になったライブラリに頼っていたので、先に 1 件作るよう直した）。PC 1280px と 320px・390px、
   ライト・ダーク、日本語・英語。橋をまねた親ページ（`scripts/ui_e2e_host.html`）で、ホストのテーマ全項目・
   ホストのマイク・`host.file.export`・言語とテーマの途中変更を確かめた。待ち・失敗の表示は、サーバーの返事を
   差し替えて確かめた。
@@ -1316,4 +1315,4 @@ LLM が 22.8 GiB を掴んで処理中のまま、MCP から 30 秒の曲を続�
 - 会議・会話の実際の音（WebSocket の先の worker と ControlDeck の AI）。画面と接続の組み立てだけを確かめた。
 - 実際の携帯（iOS Safari・Android）。320px・390px は PC の Chromium で確かめた。
 - 準備（セットアップ）の実行、GPT-SoVITS の配布サンプルの取り込み、モデル ZIP の追加、端末のペアリング。
-- 署名つきの配布物の作成（PyInstaller）。
+- 実機への導入。署名つきの配布物（0.7.0）は作成と検証まで。

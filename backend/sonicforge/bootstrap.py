@@ -13,6 +13,7 @@ from .local_api import create_local_router
 from .meeting_api import create_meeting_router
 from .pipeline_api import create_pipeline_router
 from .pipeline_extensions import install_pipeline_extensions
+from .ui_api import create_ui_router
 
 
 app = base.app
@@ -47,6 +48,7 @@ def _install_extension_routers() -> None:
     app.include_router(create_live_v2_router(base))
     app.include_router(create_meeting_router(base))
     app.include_router(create_local_router(base))
+    app.include_router(create_ui_router(base))
     _move_frontend_last()
     app.state.sonicforge_extension_routers_installed = True
 

@@ -18,5 +18,8 @@ case "$cmd" in
   setup) ensure_core; exec "$VENV/bin/python" -m sonicforge setup "$@" ;;
   provision) ensure_core; exec "$VENV/bin/python" -m sonicforge provision "$@" ;;
   test) ensure_core; exec "$VENV/bin/python" -m pytest "$@" ;;
-  *) echo "usage: $0 {bootstrap|serve|doctor|setup|provision|test}" >&2; exit 2 ;;
+  # 画面のビルド。取得はしない（リポジトリ直下の node_modules を使う。ControlDeck の frontend/node_modules への symlink で足りる）。
+  ui-build) exec node "$ROOT/frontend/build.mjs" "$@" ;;
+  ui-check) exec node "$ROOT/frontend/build.mjs" --check "$@" ;;
+  *) echo "usage: $0 {bootstrap|serve|doctor|setup|provision|test|ui-build|ui-check}" >&2; exit 2 ;;
 esac

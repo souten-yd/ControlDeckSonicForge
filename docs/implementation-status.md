@@ -1264,3 +1264,55 @@ LLM が 22.8 GiB を掴んで処理中のまま、MCP から 30 秒の曲を続�
 ```
 
 待たずに作れて、枠が空けば自動で速い側へ戻る。全 226 件の pytest が成功。
+
+## 23. 画面の刷新と共通の UI キット — 2026-11-29
+
+利用者の依頼（「スタイリッシュ、使いやすい UI/UX に完全刷新。統一感を。機能の整理整頓と配線の整頓、
+実装の最適化や不具合の解消も」）の第 1 段。MediaForge は次の段で同じキットへ載せる。
+
+### 変えたこと
+
+- **Forge UI Kit**（`frontend/kit/` → `frontend/vendor/forge-kit.{js,css}`、v1.0.0）を新設。トークン・ホスト橋・
+  通信・保存・日英の辞書・失敗と待ちの辞書・部品。MediaForge にも同じ成果物を写す。
+- 画面を作り直した（`frontend/src/` → `frontend/app.{js,css}`）。旧 `app.js`（4,797 行）・`localization.js`・
+  `styles.css` は削除。
+- 入口を目的ごとに整理: 作る（話す・声・文字起こし・会議・効果音・音楽、エキスパートで 会話・セリフ一括・
+  つなげて実行）/ ライブラリ / 状況 / 設定。「シンプル / 詳細」は「エキスパート」1 つに。
+- 「声」を 1 つの概念に（ボイス・GPT-SoVITS モデル・参照サンプルを「声」の画面へ集約）。
+- ライブラリに削除（1 件・まとめて）を追加。カードは「何を作ったか」を名乗る。
+- 待ちの理由・順番・見込み・使用中の相手を、形のあるデータ（`result.wait`）で運び、画面の辞書で日英にする。
+  Add-on の中の順番待ち（`local_queue`）も区別して出す。
+
+### 直した不具合
+
+| 内容 | 場所 |
+|---|---|
+| 書き出し先を `host.files.export`（複数形）で頼んでいた。ホストにあるのは `host.file.export`。あわせて `suggested_name` を空で送っていた（ホストは空を断る） | `frontend/kit/host.ts` |
+| Host への要求の時間切れが効いていなかった（`timeout=None` を毎回渡し、httpx が「制限なし」と読む）。既定 10 秒を効かせ、GPU の受理 120 秒・書き出し 300 秒・LLM は頼んだ秒数 +30 秒を名指し | `backend/sonicforge/host/client.py` |
+| 好みを localStorage に置いていた（埋め込みの枠は不透明 origin で常に失敗）。サーバーへ（`/addon/v1/ui/preferences`） | `backend/sonicforge/ui_api.py` |
+| 効果音の長さの説明が実装と食い違っていた（契約の説明 0.1〜120 秒 / 実装 2〜120 秒）。種類「UI」の既定が 1 秒で、選ぶと必ず断られていた | `schemas/generate-*.json`、`frontend/src/constants.ts` |
+| 待ちの文が生の英語＋ホストの enum（`Waiting for GPU: yield_thrash_cost`）だった | `backend/sonicforge/jobs.py` |
+| 順番待ちが切れた・断られたを `worker_failed` として残していた。`resource_wait_expired` / `resource_rejected` に分けた | 同上 |
+| 並んでいる間の Host への問い合わせが 1 回失敗すると、順番待ちごと失敗にしていた。一時的な不達は 30 回まで許す | 同上 |
+| 知らない task を「音楽（20 GiB・占有）」として申告していた。音楽は名前で名指し、知らないものは断る | 同上 |
+| `live_v2` が `live_api` の私的関数を import していた。AI の stream が 2 実装あり、片方は client の私的属性を触っていた | `live_api.py`・`live_v2.py`・`host/ai_stream.py` |
+| 試験の `load_app()` が app を読み込み直せておらず、全試験が最初の試験の data dir を共有していた | `tests/test_core.py` |
+| 配布物に `frontend/` を丸ごと入れていた。ビルド済みの 6 ファイルだけを入れる | `scripts/build_release_bundle.py` |
+
+### 実行したこと
+
+- `node frontend/build.mjs --check`（tsc の型検査・日英の辞書の過不足・使っているキーの有無・成果物の鮮度）: 合格。
+- `pytest`: SonicForge 自身の venv（`.venv`）で 276 件すべて合格（0.7.0 で確認。前に不合格とした 16 件は借りた venv の不備だった）。
+- `node scripts/ui_e2e.mjs`（fake worker・別ポート・別 data dir）: 160 件合格（0.7.0 で再実行。ホスト節が本編で空になったライブラリに頼っていたので、先に 1 件作るよう直した）。PC 1280px と 320px・390px、
+  ライト・ダーク、日本語・英語。橋をまねた親ページ（`scripts/ui_e2e_host.html`）で、ホストのテーマ全項目・
+  ホストのマイク・`host.file.export`・言語とテーマの途中変更を確かめた。待ち・失敗の表示は、サーバーの返事を
+  差し替えて確かめた。
+
+### NOT TESTED
+
+- 実機の ControlDeck の中（本物の不透明 origin の枠・プロキシ・Resource Broker）での表示と操作。
+- 実 worker（Qwen3-TTS・Whisper・Stable Audio・ACE-Step・GPT-SoVITS）での生成、GPU の実際の順番待ち。
+- 会議・会話の実際の音（WebSocket の先の worker と ControlDeck の AI）。画面と接続の組み立てだけを確かめた。
+- 実際の携帯（iOS Safari・Android）。320px・390px は PC の Chromium で確かめた。
+- 準備（セットアップ）の実行、GPT-SoVITS の配布サンプルの取り込み、モデル ZIP の追加、端末のペアリング。
+- 実機への導入。署名つきの配布物（0.7.0）は作成と検証まで。

@@ -18,7 +18,8 @@ It is deliberately isolated from ControlDeck core and from MediaForge runtime en
 - durable jobs, cancellation, reconnect/resume, progress and provenance
 - ControlDeck Add-on Platform v2 / AI Resource Broker integration
 - shared ControlDeck Generic AI/Media Gateway control plane aligned with MediaForge
-- **シンプル / 詳細 (Simple / Advanced)** progressive settings instead of exposing model knobs by default, matching the MediaForge switch
+- everyday entrances by purpose, with detailed settings and experimental features behind one **エキスパート (Expert)** switch — the same word ControlDeck and MediaForge use
+- **Forge UI Kit** (`frontend/kit/`): the UI foundation shared with MediaForge (tokens, Host bridge, transport, preferences, error and wait dictionaries, components)
 - one-click **Speech Essentials** provisioning, with Game Audio and Music as optional one-click packs
 - publisher-signed ControlDeck release bundles using the MediaForge Ed25519 manifest pattern
 
@@ -112,21 +113,23 @@ When these disagree with this repository, stop implementation, identify which co
 
 ## UX baseline
 
-Normal users should not need to choose a model. The default pattern is:
+Normal users should not need to choose a model. The screen shows what is used every day and nothing else:
 
 ```text
-シンプル / Simple    task + a few meaningful choices, everything else recommended
-詳細 / Advanced      outcome controls, engine/model/seed/runtime and model-native details,
-                     grouped per task and presented as named choices rather than raw knobs
+作る / Create      話す Speak · 声 Voices · 文字起こし Transcribe · 会議 Meeting · 効果音 Sound FX · 音楽 Music
+                   Expert adds: 会話 Voice chat · セリフ一括 Batch lines · つなげて実行 Pipeline
+ライブラリ / Library   what was made: play, download, export, details, delete
+状況 / Activity     running jobs (reason, position and estimate while waiting) and history
+設定 / Settings     feature setup and display; Expert adds bundles, device pairing and diagnostics
 ```
 
-The switch is the same control MediaForge uses, in the same place, so the two Add-ons
-read as one product. Advanced keeps the former Customize and Expert material, split into
-a per-task block and a shared block; it never becomes a wall of numeric fields.
+One **エキスパート / Expert** switch opens detailed settings (engine, quality, format, seed, exact length…) and the
+experimental entrances. Hidden things are named on screen, so nothing looks removed, and a hidden value is never applied.
+A "voice" is one list whatever made it; GPT-SoVITS model packs live under Voices in Expert.
 
-Studio contains Speech / Transcribe / SFX / Music task tabs, with Localization and Meeting
-added in Advanced. Top-level in-app navigation stays small: Studio / Library / Activity,
-plus Pipeline in Advanced, with Runtime setup, Voices and devices behind the Settings entry.
+The screen is two built layers inlined into one HTML document: the shared **Forge UI Kit** (`frontend/kit/` →
+`frontend/vendor/forge-kit.*`) and the SonicForge screens (`frontend/src/` → `frontend/app.*`). Build with
+`./sf.sh ui-build`; verify with `./sf.sh ui-check` and `node scripts/ui_e2e.mjs`. See `AGENTS.md` §7 and `frontend/kit/README.md`.
 
 ## Implementation direction
 

@@ -46,7 +46,7 @@ def _default_output() -> AudioFormat:
     return AudioFormat(codec="pcm_s16le", rate=24000, channels=1, frame_ms=20)
 
 
-def _select_format(values: list[AudioFormat], *, output: bool) -> AudioFormat:
+def select_format(values: list[AudioFormat], *, output: bool) -> AudioFormat:
     preferred = 24000 if output else 16000
     pcm = [
         item for item in values if item.codec == "pcm_s16le" and item.channels == 1
@@ -61,8 +61,8 @@ def _formats(session: LiveSessionCreate) -> tuple[AudioFormat, AudioFormat]:
     if session.device is None:
         return _default_input(), _default_output()
     return (
-        _select_format(session.device.audio.input, output=False),
-        _select_format(session.device.audio.output, output=True),
+        select_format(session.device.audio.input, output=False),
+        select_format(session.device.audio.output, output=True),
     )
 
 
@@ -131,7 +131,7 @@ def _pcm_file_to_wav(raw_path: Path, wav_path: Path, fmt: AudioFormat) -> None:
             stream.writeframesraw(chunk)
 
 
-def _wav_mono_pcm(path: Path, target_rate: int) -> bytes:
+def wav_mono_pcm(path: Path, target_rate: int) -> bytes:
     with wave.open(str(path), "rb") as stream:
         channels = stream.getnchannels()
         width = stream.getsampwidth()
@@ -183,7 +183,7 @@ async def _send_audio(
     *,
     chunk_index: int | None = None,
 ) -> None:
-    pcm = _wav_mono_pcm(path, fmt.rate)
+    pcm = wav_mono_pcm(path, fmt.rate)
     samples_per_frame = max(1, round(fmt.rate * fmt.frame_ms / 1000))
     bytes_per_frame = samples_per_frame * 2
     await websocket.send_json(
@@ -220,7 +220,7 @@ async def _send_legacy_m5_audio(
     path: Path,
     fmt: AudioFormat,
 ) -> None:
-    pcm = _wav_mono_pcm(path, fmt.rate)
+    pcm = wav_mono_pcm(path, fmt.rate)
     samples_per_frame = max(1, round(fmt.rate * fmt.frame_ms / 1000))
     bytes_per_frame = samples_per_frame * 2
     started = time.monotonic()

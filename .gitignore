@@ -14,3 +14,4 @@ runtime-state/
 models/
 assets/
 logs/
+/node_modules

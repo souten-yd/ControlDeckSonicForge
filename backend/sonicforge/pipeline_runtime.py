@@ -317,7 +317,7 @@ class PipelineRuntime:
             )
 
         try:
-            async with self.jobs.process_lock:
+            async with self.jobs.serialized(job_id):
                 if stage.kind == "audio.process":
                     assert value.audio_path is not None
                     result = await process_audio(

@@ -61,12 +61,41 @@ jobs = JobManager(settings, session_factory, events, host_client=host_client)
 setup_tasks: dict[str, asyncio.Task[None]] = {}
 
 
+SUMMARY_CHARS = 120
+
+
+def _request_summary(request: dict[str, Any] | None) -> str:
+    """その仕事が何を作ったのかを 1 行で。
+
+    一覧のカードは以前どれも「音声」「効果音」としか出ず、20 件並ぶと聞いて
+    みるまで見分けが付かなかった。頼んだ文（読み上げの文・音の説明）の頭を返す。
+    """
+    inp = (request or {}).get("input")
+    if not isinstance(inp, dict):
+        return ""
+    normalization = inp.get("_internal_prompt_normalization") if isinstance(inp.get("_internal_prompt_normalization"), dict) else {}
+    for value in (normalization.get("user_prompt"), inp.get("text"), inp.get("prompt"), inp.get("description")):
+        if isinstance(value, str) and value.strip():
+            return " ".join(value.split())[:SUMMARY_CHARS]
+    return ""
+
+
 def _job_dict(job: Job) -> dict[str, Any]:
-    return {"id": job.id, "task": job.task, "state": job.state, "progress": job.progress, "result": job.result or {}, "error_code": job.error_code, "error_message": job.error_message, "cancel_requested": bool(job.cancel_requested), "created_at": moment(job.created_at), "updated_at": moment(job.updated_at)}
+    return {"id": job.id, "task": job.task, "state": job.state, "progress": job.progress, "result": job.result or {}, "error_code": job.error_code, "error_message": job.error_message, "cancel_requested": bool(job.cancel_requested), "summary": _request_summary(job.request), "created_at": moment(job.created_at), "updated_at": moment(job.updated_at)}
 
 
-def _asset_dict(asset: Asset) -> dict[str, Any]:
-    return {"id": asset.id, "kind": asset.kind, "mime_type": asset.mime_type, "size_bytes": asset.size_bytes, "sha256": asset.sha256, "duration_ms": asset.duration_ms, "sample_rate": asset.sample_rate, "channels": asset.channels, "job_id": asset.job_id, "provenance_id": asset.provenance_id, "metadata": asset.metadata_json or {}, "created_at": moment(asset.created_at)}
+def _asset_dict(asset: Asset, job: Job | None = None) -> dict[str, Any]:
+    metadata = asset.metadata_json or {}
+    normalization = metadata.get("prompt_normalization") if isinstance(metadata.get("prompt_normalization"), dict) else {}
+    title = str(normalization.get("user_prompt") or "")[:SUMMARY_CHARS] or (_request_summary(job.request) if job is not None else "")
+    return {"id": asset.id, "kind": asset.kind, "mime_type": asset.mime_type, "size_bytes": asset.size_bytes, "sha256": asset.sha256, "duration_ms": asset.duration_ms, "sample_rate": asset.sample_rate, "channels": asset.channels, "job_id": asset.job_id, "provenance_id": asset.provenance_id, "metadata": metadata, "task": job.task if job is not None else None, "title": title, "created_at": moment(asset.created_at)}
+
+
+def _asset_jobs(session, rows: list[Asset]) -> dict[str, Job]:
+    ids = {row.job_id for row in rows if row.job_id}
+    if not ids:
+        return {}
+    return {job.id: job for job in session.query(Job).filter(Job.id.in_(ids)).all()}
 
 
 def _voice_dict(voice: Voice) -> dict[str, Any]:
@@ -432,8 +461,9 @@ async def list_assets(limit: int = 100, before: str | None = None, task: str | N
         rows = query.order_by(Asset.created_at.desc(), Asset.id.desc()).limit(limit + 1).all()
         more = len(rows) > limit
         rows = rows[:limit]
+        owners = _asset_jobs(session, rows)
         return {
-            "assets": [_asset_dict(row) for row in rows],
+            "assets": [_asset_dict(row, owners.get(row.job_id or "")) for row in rows],
             # ここは画面に出す時刻ではなく、次の頁を取るための印である。そのまま
             # `fromisoformat` で読み直して DB の値（SQLite なので naive）と比べる
             # ので、時間帯を付けない。付けると aware と naive の比較になって壊れる。
@@ -446,7 +476,7 @@ async def get_asset(asset_id: str):
     with session_factory() as session:
         row = session.get(Asset, asset_id)
         if row is None: raise HTTPException(status_code=404, detail="asset not found")
-        provenance = session.get(Provenance, row.provenance_id); value = _asset_dict(row)
+        provenance = session.get(Provenance, row.provenance_id); value = _asset_dict(row, session.get(Job, row.job_id) if row.job_id else None)
         value["provenance"] = {"operation": provenance.operation, "engine_id": provenance.engine_id, "engine_version": provenance.engine_version, "model_id": provenance.model_id, "model_revision": provenance.model_revision, "model_license_id": provenance.model_license_id, "parameters": provenance.parameters, "qa": provenance.qa} if provenance else None
         return value
 
@@ -1325,6 +1355,19 @@ frontend = settings.repo_root / "frontend"; schemas_dir = settings.repo_root / "
 BASE_MARKER = "<!-- SONIC_FORGE_BASE -->"
 
 
+# 初期 HTML へ差し込むもの。印（marker）→ ファイル → 包むタグ。
+#
+# キット（vendor/forge-kit.*）は SonicForge と MediaForge が同じものを持つ
+# 共通の UI の土台で、画面（app.*）はその上に載る。どちらもビルド済みの
+# 成果物をコミットしてあり、ここでは読んで差し込むだけである。
+FRONTEND_INLINES: tuple[tuple[str, str, str], ...] = (
+    ('<link rel="stylesheet" href="vendor/forge-kit.css">', "vendor/forge-kit.css", "style"),
+    ('<link rel="stylesheet" href="app.css">', "app.css", "style"),
+    ('<script src="vendor/forge-kit.js"></script>', "vendor/forge-kit.js", "script"),
+    ('<script src="app.js"></script>', "app.js", "script"),
+)
+
+
 def _inlined_frontend(entry: str) -> str:
     """Return a self-contained initial document for the opaque Host iframe.
 
@@ -1335,20 +1378,15 @@ def _inlined_frontend(entry: str) -> str:
     traffic is authenticated with the Browser Bridge session nonce.
     """
     document = (frontend / entry).read_text(encoding="utf-8")
-    styles = (frontend / "styles.css").read_text(encoding="utf-8")
-    application = (frontend / "app.js").read_text(encoding="utf-8")
-    localization = (frontend / "localization.js").read_text(encoding="utf-8")
-    if "</style" in styles.lower() or "</script" in application.lower() or "</script" in localization.lower():
-        raise RuntimeError("frontend assets contain an unsafe inline closing tag")
-    replacements = {
-        '<link rel="stylesheet" href="styles.css">': f"<style>\n{styles}\n</style>",
-        '<script src="app.js"></script>': f"<script>\n{application}\n</script>",
-        '<script src="localization.js"></script>': f"<script>\n{localization}\n</script>",
-    }
-    for marker, content in replacements.items():
+    for marker, name, tag in FRONTEND_INLINES:
+        content = (frontend / name).read_text(encoding="utf-8")
+        # 閉じタグが混ざると、そこで <script> / <style> が終わって HTML が壊れる。
+        # `<!--` は script の中で「二重エスケープ」の状態を作り、閉じタグが効かなくなる。
+        if f"</{tag}" in content.lower() or (tag == "script" and "<!--" in content):
+            raise RuntimeError(f"frontend asset contains an unsafe inline sequence: {name}")
         if document.count(marker) != 1:
             raise RuntimeError(f"frontend entry point has an unexpected marker count: {marker}")
-        document = document.replace(marker, content)
+        document = document.replace(marker, f"<{tag}>\n{content}\n</{tag}>")
     return document
 
 

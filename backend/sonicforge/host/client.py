@@ -9,7 +9,26 @@ import httpx
 
 ADDON_ID = "sonic-forge"
 MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_STREAM_EVENT_BYTES = 1024 * 1024
 MAX_GRANT_BYTES = 1024 * 1024 * 1024
+
+
+# Host への要求の時間切れ。
+#
+# 既定は constructor の 10 秒。以前は `_raw` が毎回 `timeout=None` を渡して
+# いて、httpx は明示の None を「制限なし」と読むので、10 秒は一度も効いて
+# いなかった。Host が返事をしないと、1 秒おきの取消の確認も GPU の順番待ちも
+# 永久に待ち続ける。既定を効かせ、長くかかると分かっている要求だけ名指しで延ばす。
+#
+# GPU の受理は VRAM を空ける（LLM の退避を含む）まで同期で待つ。MediaForge と同じ値。
+ADMISSION_TIMEOUT_SEC = 120.0
+# 書き出しの本体。大きな音声を遅い回線へ送ることがある。
+UPLOAD_TIMEOUT_SEC = 300.0
+# LLM の返事は、頼んだ timeout_seconds に Host 側の後始末のぶんを足して待つ。
+AI_RESPONSE_MARGIN_SEC = 30.0
+# 常駐の確保は LLM の cold start を含む。
+AI_RESIDENCY_TIMEOUT_SEC = 190.0
+AI_RELEASE_TIMEOUT_SEC = 130.0
 
 
 class HostApiError(RuntimeError):
@@ -275,7 +294,11 @@ class ControlDeckHostClient:
 
     async def request_resource(self, identity: HostIdentity, payload: dict):
         return await self.request(
-            identity, "POST", f"/{ADDON_ID}/resources/requests", json=payload
+            identity,
+            "POST",
+            f"/{ADDON_ID}/resources/requests",
+            json=payload,
+            timeout_sec=ADMISSION_TIMEOUT_SEC,
         )
 
     async def resource_status(self, identity: HostIdentity, request_id: str):
@@ -331,6 +354,7 @@ class ControlDeckHostClient:
             "PUT",
             f"/{ADDON_ID}/files/outputs/{output_id}/content",
             content=content,
+            timeout_sec=UPLOAD_TIMEOUT_SEC,
         )
 
     async def commit_output(self, identity: HostIdentity, output_id: str):
@@ -392,6 +416,7 @@ class ControlDeckHostClient:
                 timeout_seconds=timeout_seconds,
                 response_format=response_format,
             ),
+            timeout_sec=timeout_seconds + AI_RESPONSE_MARGIN_SEC,
         )
 
     async def ai_stream(
@@ -437,6 +462,11 @@ class ControlDeckHostClient:
                     raw = line[5:].strip()
                     if not raw:
                         continue
+                    if len(raw.encode("utf-8")) > MAX_STREAM_EVENT_BYTES:
+                        raise HostApiError(
+                            "host_response_too_large",
+                            "ControlDeck AI stream event exceeds bound",
+                        )
                     try:
                         event = json.loads(raw)
                     except json.JSONDecodeError as exc:
@@ -477,7 +507,7 @@ class ControlDeckHostClient:
             "POST",
             f"/{ADDON_ID}/ai/release",
             json={},
-            timeout_sec=130,
+            timeout_sec=AI_RELEASE_TIMEOUT_SEC,
         )
 
     async def ai_residency_create(
@@ -488,7 +518,7 @@ class ControlDeckHostClient:
             "POST",
             f"/{ADDON_ID}/ai/residency/holds",
             json={},
-            timeout_sec=190,
+            timeout_sec=AI_RESIDENCY_TIMEOUT_SEC,
         )
         token = value.get("access_token")
         if isinstance(token, str):
@@ -595,7 +625,10 @@ class ControlDeckHostClient:
                 headers=self._headers(authorization, addon_id),
                 json=json,
                 content=content,
-                timeout=timeout_sec,
+                # None をそのまま渡すと「制限なし」になる。既定を使わせる。
+                timeout=(
+                    httpx.USE_CLIENT_DEFAULT if timeout_sec is None else timeout_sec
+                ),
             )
         except httpx.HTTPError as exc:
             raise HostApiError(

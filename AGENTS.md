@@ -131,32 +131,56 @@ Do not create combinatorial language capabilities such as `speech.asr.ja_en`; la
 
 ## 7. UI rules
 
-Use the current baseline:
+Use the current baseline (2026-11-29 redesign; the previous Studio / シンプル・詳細 layout is retired):
 
 ```text
-Top level: Studio / Library / Activity ( + Pipeline in Advanced )
-Settings entry: Runtime setup / Voices / Devices / Diagnostics
-Studio: Speech / Transcribe / SFX / Music ( + Localization / Meeting in Advanced )
-Settings: シンプル / 詳細 (Simple / Advanced), the same switch MediaForge uses
+Top level: 作る (Create) / ライブラリ (Library) / 状況 (Activity);  設定 (Settings) from the header gear
+Create, everyday: 話す (Speak) / 声 (Voices) / 文字起こし (Transcribe) / 効果音 (Sound FX) / 音楽 (Music)
+Create, Expert:   会議 (Meeting) / 会話 (Voice chat) / セリフ一括 (Batch lines) / つなげて実行 (Pipeline)
+Settings: 機能の準備 / 表示;  Expert: まとめて準備 / 音声エージェント端末 / 診断
+Switch: エキスパート (Expert) — one switch, the same word ControlDeck and MediaForge use
 ```
+
+The screen is built from two layers, both committed as built files and inlined into one HTML document:
+
+- `frontend/kit/` — **Forge UI Kit**, shared with MediaForge (tokens, host bridge, transport, i18n, preferences,
+  error and wait dictionaries, components). Built to `frontend/vendor/forge-kit.{js,css}`. Read `frontend/kit/README.md`.
+- `frontend/src/` — the SonicForge screens. Built to `frontend/app.{js,css}`.
+
+Build with `./sf.sh ui-build` (`node frontend/build.mjs`); `./sf.sh ui-check` also type-checks, verifies the
+ja/en dictionaries and fails when the committed build is stale. No package download is needed: the tools are read
+from a repository-root `node_modules` (a symlink to ControlDeck's `frontend/node_modules` is enough).
+Never edit the built files by hand, and never fork the kit per Add-on — change `frontend/kit/`, bump its `VERSION`,
+rebuild, and copy the same `vendor/` files to MediaForge.
 
 Rules:
 
-- ordinary tasks work entirely in Simple;
-- Advanced must reach every public capability, but through named choices (chips, selects,
-  presets) rather than raw engine knobs;
-- no always-visible model picker;
-- show a control only when relevant and supported;
-- recommended quality is the default; model choice is routing policy;
-- Preview and bounded candidate comparison where useful;
-- Japanese and English UI strings from localization keys;
-- embedded view follows opaque Host isolation; no shared cookie/localStorage assumptions;
+- show only what is used every day; detailed settings and experimental features open with **Expert**
+  (`ExpertOnly`), and anything hidden is named by `ExpertHint` so it never looks removed;
+- attention marks (setup required, failures) are always visible, Expert or not;
+- one concept, one place: a "voice" is one list whatever made it (built-in / described / cloned / published sample);
+  GPT-SoVITS model packs live under Voices in Expert, not in Settings;
+- no always-visible model or engine picker; recommended quality is the default; model choice is routing policy;
+- Expert must reach every public capability through named choices (chips, selects, presets), not raw knobs;
+- a hidden Expert value is not applied — what is not on screen does not change the request;
+- waiting shows reason, position, estimate and Stop (`JobCard` with `result.wait`); never print raw English
+  or Host enums; workers' progress strings are mapped through `progressText`;
+- failures are one sentence in the UI language plus an exit; raw messages only inside Expert;
+- destructive actions go through `confirmDialog`; menus open where they were pressed (`MenuButton`);
+- vocabulary: 作る / 中止 / 保存 / ダウンロード / 書き出し / 削除 / エキスパート (see `frontend/kit/messages.ts`);
+- Japanese and English UI strings from dictionaries (`fk.*` in the kit, the rest in `frontend/src/messages.ts`);
+- embedded view follows opaque Host isolation: **no localStorage/cookies** — preferences live on the server
+  (`/addon/v1/ui/preferences`), and Host bridge method names must exist in the Host's `METHOD_CAPABILITY`
+  (`host.file.export`, singular);
+- use every Host theme token (six colours, `radius_md`, `radius_sm`, `spacing_unit`, `density`, `motion_reduced`,
+  `safe_area`) through `applyTheme`;
 - reconnect dead sockets on visibility return and reload authoritative server state;
 - running job progress survives navigation/backgrounding;
 - queued cancel settles immediately when no work has started; running cancel is owned by the active worker/job;
-- distinguish listed / installed / available / loaded / running / recommended / experimental;
-- mobile must remain usable without labels collapsing/wrapping into unusable layouts;
-- do not build a node graph as primary UX.
+- mobile (320px) must remain usable without labels collapsing/wrapping into unusable layouts;
+- do not build a node graph as primary UX;
+- UI changes are verified in a real browser with `scripts/ui_e2e.mjs` (PC and 320px, light and dark, ja and en),
+  against a fake-worker instance on another port — never against the running service.
 
 ## 8. Public contract freeze
 

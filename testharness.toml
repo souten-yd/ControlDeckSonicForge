@@ -1,0 +1,28 @@
+# テスト管理ハーネスの設定（SonicForge）。道具は ControlDeck の tools/testharness/（標準ライブラリだけ）。コードは写さず呼ぶだけ。
+# 流し方: ./sf.sh tests run --suite backend   書式: ControlDeck の tools/testharness/testharness/config.py 冒頭
+# 試験は GPU を使わない（実モデルの生成はしない）。GPU を使う試験を足すときは suite を分け、既定の流しに入れない。
+[harness]
+repo = "SonicForge"
+timeout = 60
+case_timeout = 300
+scope_prefix = "sftest-"
+tmp_prefix = "sftest-"
+protect = ["app-strata", "control-deck", "SonicForge", "addons"]
+base_branch = "main"
+base_links = [".venv"]
+env_path_keys = ["TMPDIR"]
+
+[suite.backend]
+command = ["{python}", "-m", "pytest", "-q", "-o", "faulthandler_timeout={case_timeout}", "--junitxml={out}/junit.xml"]
+cwd = "."
+result = "junit:{out}/junit.xml"
+dump_on_timeout = true
+[suite.backend.env]
+unset = ["CONTROL_DECK_CONFIG", "CONTROL_DECK_REPO"]
+[suite.backend.rerun]
+mode = "ids"
+
+[catalog]
+tests = ["tests/test_*.py"]
+exclude = ["tests/conftest.py"]
+similar = 0.5

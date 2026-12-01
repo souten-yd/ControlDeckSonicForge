@@ -258,3 +258,7 @@ Rules:
 - after merge, run a short smoke test from `main` and record actual merge/evidence in `docs/implementation-status.md`.
 
 If any required acceptance item fails, stop the merge sequence and fix the failure on a branch first.
+
+## Tests
+
+- Run tests with `./sf.sh tests run --suite backend` (cordon, time limit, result ledger). The tool is ControlDeck's `tools/testharness`; settings are in `testharness.toml`. The gate is "no newly failing test"; handle failures with `tests failures` / `triage` / `quarantine`. Do not add GPU tests to the default suite.

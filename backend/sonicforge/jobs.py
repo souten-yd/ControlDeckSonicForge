@@ -997,6 +997,10 @@ class JobManager:
             }
             child_request = self._apply_tts_preferences(child_request)
             child_request = self._resolve_voice(child_request)
+            # 読みの辞書は一括でもかける（共通はいつも。プロジェクトの辞書は一括の要求の
+            # input.reading_dictionaries）。検査と作り直しは 1 本の読み上げだけ（一括は行数が多い）。
+            child_request["input"]["reading_dictionaries"] = (request.get("input") or {}).get("reading_dictionaries")
+            child_request, _hits = self._apply_readings(child_request)
 
             async def child_progress(value: float, message: str) -> None:
                 base = index / max(total, 1)

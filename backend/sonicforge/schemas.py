@@ -99,6 +99,9 @@ class TaskRequest(BaseModel):
                 raise ValueError("invalid_asset_reference: ASR asset reference must be an asset: ID")
 
         if self.task == "speech.localization.batch":
+            from . import readings
+
+            readings.resolve_ids(self.input.get("reading_dictionaries"))
             batch_id = self.input.get("batch_id")
             if not isinstance(batch_id, str) or not batch_id.startswith("loc:"):
                 raise ValueError("localization batch requires input.batch_id")

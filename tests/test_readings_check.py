@@ -214,3 +214,9 @@ def test_worker_compares_by_reading():
     mixed = worker.compare("行くぞ。", "今日はここまでにしましょう。ゆっくり休んでください。行くぞ")
     assert mixed["verdict"] == "contaminated"
     assert worker.normalize_text("46人") == "四十六人"
+
+
+def test_localization_batch_validates_dictionaries():
+    TaskRequest(task="speech.localization.batch", input={"batch_id": "loc:x", "reading_dictionaries": ["chaoshead"]})
+    with pytest.raises(ValueError):
+        TaskRequest(task="speech.localization.batch", input={"batch_id": "loc:x", "reading_dictionaries": "chaoshead"})

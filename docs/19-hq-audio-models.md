@@ -40,8 +40,9 @@ Status: 評価中（2026-12-07）。既定の道（Qwen3-TTS・Stable Audio 3 Sm
 ### 3.1 CPU で確かめたこと（GPU を使わずに済む範囲）
 
 - **Irodori**: CPU の fp32 で 1 文 4.6 秒の音を 19 秒（読み込み 4.7 秒）。参照音での複製も通る（上流の読み込みが torchcodec を要る問題は worker で soundfile に差し替えて解消）。開発用の SonicForge 経由（`routing.engine = tts.irodori`）でも通る。ChaosHead の 5 人の台詞（注文文だけ）: 平均 CER 0.065（kai 0.000・victor 0.016・mira 0.031・leon 0.122・elena 0.155。誤りの多くは数字と固有名詞の表記）。文の間に完全な無音の間が入る（無音の割合 0.22、前後の無音はほぼ 0）。
-- **MOSS**: CPU で 2 段・8 段とも通る（8 段・5 秒で 71 秒）。重みの読み込み 9〜13 秒。
-- **Stable Audio 3 Small-SFX（今の既定・CPU）**: 10 件で 1 件 9〜15 秒。**真のピークが 0 dBTP を超えるものが 4 件・クリップの連が 3 件で計 67**（base_destroy 48 など）。手続き生成の今の素材にはクリップが無い。
+- **MOSS**: CPU で 2 段・8 段とも通る（8 段・5 秒で 71 秒）。重みの読み込み 8〜13 秒。100 段（既定）は CPU で 1 本約 9.6 分（上流は常に 30 秒ぶんを作るので、短い効果音でも同じ）。出力が ±1 を超えることがあり（CPU 100 段の base_artillery で満値に張り付いた標本 10）、書き出し前に -1 dBFS の上限で下げるようにした（`peak_gain_db` に下げた量を残す）。
+- **MOSS の GPU（1 回だけ、途中で止めた）**: process 全体で 16.5 GB を握った（rocm-smi）。VAE の復号で MIOpen が最大 2.58 GB の作業域を求め、初回は解法の探索に時間がかかる。見積り（`jobs.MOSS_SFX_PEAK_BYTES`）を 18 GiB に直した。
+- **Stable Audio 3 Small-SFX（今の既定・CPU）**: 10 件で 1 件 9〜15 秒。**真のピークが 0 dBTP を超えるものが 4 件・クリップの連が 3 件で計 67**（base_destroy 48 など）。16bit の満値に張り付いた標本は base_destroy 575・base_artillery 324・rail_fire 203・missile_launch 7 で、モデルの出力が ±1 を超えたまま書いて切れていた。**既定の道の不具合なので直した**（書き出し前に -1 dBFS の上限。超えたときだけ全体を下げる）。手続き生成の今の素材にはクリップが無い。
 
 ### 3.2 GPU で測ること（音の班の BGM のあと）
 

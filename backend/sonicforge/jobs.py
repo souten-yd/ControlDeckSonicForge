@@ -44,6 +44,14 @@ from . import audio_loop
 FAILURE_MESSAGE_CHARS = 4000
 
 MUSIC_MINIMUM_VRAM_BYTES = 8 * 1024**3
+
+# 高品質の engine が GPU に要る量（測り方は docs/19-hq-audio-models.md）。
+# Irodori はまだ GPU で測っていない仮の値。
+IRODORI_PEAK_BYTES = 4 * 1024**3
+# MOSS は 2026-12-07 の実測で、VAE の復号の途中に process 全体で 16.5 GB を
+# 握っていた（rocm-smi）。復号の畳み込みは MIOpen が最大 2.58 GB の作業域を
+# 求める。仮の 10 GiB では他の生成と並べて落ちるので、18 GiB で借りる。
+MOSS_SFX_PEAK_BYTES = 18 * 1024**3
 from .audio import inspect_wav
 from .config import Settings
 from . import voice_catalog
@@ -51,7 +59,14 @@ from .db import Asset, Job, LocalizationBatch, LocalizationLine, Provenance, Voi
 from .events import EventBus
 from .host.client import ControlDeckHostClient, HostApiError, HostIdentity
 from .host.files import commit_file
-from .workers import WorkerError, WorkerResult, execute, route
+from .workers import (
+    IRODORI_ENGINE,
+    MOSS_SFX_ENGINE,
+    WorkerError,
+    WorkerResult,
+    execute,
+    route,
+)
 from . import tts_models
 
 
@@ -463,6 +478,14 @@ class JobManager:
             peak = 1_612_531_200
             runtime = 120
             residency = "sonicforge:gpt-sovits"
+        elif task == "speech.tts.synthesize" and engine == IRODORI_ENGINE:
+            peak = IRODORI_PEAK_BYTES
+            runtime = 120
+            residency = "sonicforge:irodori-tts"
+        elif task.startswith("audio.") and engine == MOSS_SFX_ENGINE:
+            peak = MOSS_SFX_PEAK_BYTES
+            runtime = 300
+            residency = "sonicforge:moss-sfx"
         elif task in {"speech.tts.synthesize", "speech.localization.batch"}:
             peak = 4 * 1024**3          # 実測 2.49 GiB（bfloat16）
             runtime = 120 if task == "speech.tts.synthesize" else 1800

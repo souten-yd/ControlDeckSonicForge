@@ -44,6 +44,11 @@ class WorkerError(RuntimeError):
     pass
 
 
+# 選んだときだけ使う高品質の engine。既定の道（Qwen3-TTS・Stable Audio）は変えない。
+IRODORI_ENGINE = "tts.irodori"  # tts_models.IRODORI_ENGINE と同じ
+MOSS_SFX_ENGINE = "audio.moss-sfx"
+
+
 def _runtime_python(settings: Settings, runtime_id: str) -> Path | None:
     path = settings.runtime_dir / runtime_id / "bin/python"
     return path if path.exists() and path.stat().st_size > 32 else None
@@ -63,6 +68,15 @@ def route(
             settings.repo_root / "worker_packs/fake/worker.py",
         )
     if task == "speech.tts.synthesize":
+        if routing_engine == IRODORI_ENGINE:
+            py = _runtime_python(settings, "tts-irodori-rocm")
+            if not py:
+                raise WorkerError("Irodori-TTS runtime is not installed (setup: tts-irodori)")
+            return (
+                IRODORI_ENGINE,
+                py,
+                settings.repo_root / "worker_packs/irodori_tts/worker.py",
+            )
         if routing_engine == "tts.gpt-sovits":
             py = _runtime_python(settings, "speech-gpt-sovits-rocm")
             if not py:
@@ -92,6 +106,15 @@ def route(
             "asr.whisper",
             py,
             settings.repo_root / "worker_packs/whisper/worker.py",
+        )
+    if task.startswith("audio.") and routing_engine == MOSS_SFX_ENGINE:
+        py = _runtime_python(settings, "sfx-moss-rocm")
+        if not py:
+            raise WorkerError("MOSS-SoundEffect runtime is not installed (setup: sfx-moss)")
+        return (
+            MOSS_SFX_ENGINE,
+            py,
+            settings.repo_root / "worker_packs/moss_sfx/worker.py",
         )
     if task.startswith("audio."):
         py = _runtime_python(settings, "game-audio-cpu")
@@ -194,7 +217,7 @@ def _worker_environment(
         # 22.9 GiB を持っていても ACE-Step は 20 GiB 使える前提で構成を組み、
         # 読み込みの途中で OOM する（実測 2026-09-15）。
         env["MAX_CUDA_VRAM"] = "20"
-    if engine_id in {"audio.stable-audio-3", "tts.gpt-sovits"}:
+    if engine_id in {"audio.stable-audio-3", "tts.gpt-sovits", IRODORI_ENGINE, MOSS_SFX_ENGINE}:
         # Provisioning downloads complete snapshots before atomic activation.
         # Generation is cache-only so metadata probes cannot turn an installed
         # pack into a network/authentication failure, and provisioning
@@ -265,7 +288,7 @@ async def _stderr_tail(stream: asyncio.StreamReader | None) -> bytes:
 #
 # 常駐させるのは speech（TTS / ASR）だけにする。音楽と効果音は 1 回が数分かかる
 # 上に大きく、抱えたままにする利点が無い。
-_WARM_ENGINES = frozenset({"tts.qwen3", "tts.gpt-sovits", "asr.whisper"})
+_WARM_ENGINES = frozenset({"tts.qwen3", "tts.gpt-sovits", "asr.whisper", IRODORI_ENGINE})
 # 枠を絞って走るときだけ、続けて作る間そのまま抱えておいてよい engine。
 #
 # 音楽をふだん抱えないのは、載せたままだと 31.9GiB のカードで画像や他の音楽の
@@ -278,7 +301,7 @@ _SMALL_BUDGET_WARM_ENGINES = frozenset({"music.ace-step-1.5"})
 # ように書かれた worker だけである。`external` は運用者が差し替える任意の
 # コマンドで、次の要求を待つ保証が無いので入れない（待てば応答が来ないまま
 # 止まる）。
-_BATCH_WARM_ENGINES = frozenset({"audio.stable-audio-3", "music.ace-step-1.5", "fake"})
+_BATCH_WARM_ENGINES = frozenset({"audio.stable-audio-3", "music.ace-step-1.5", "fake", MOSS_SFX_ENGINE})
 _warm: dict[tuple, asyncio.subprocess.Process] = {}
 # 常駐を抱えたままにする長さ。過ぎたら降ろす。
 #

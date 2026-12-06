@@ -28,6 +28,8 @@ from .setup import (
     QWEN_CUSTOM_VOICE,
     QWEN_VOICE_DESIGN,
     GPT_SOVITS_MODEL,
+    IRODORI_TTS,
+    MOSS_SFX,
     STABLE_AUDIO_SMALL_SFX,
     WHISPER_TURBO,
 )
@@ -52,6 +54,15 @@ TASK_ENGINE: dict[str, str] = {
 }
 
 
+# 選んだときだけ使う engine。task ごとに、その engine・入る部品・モデルを持つ。
+# 既定の engine（TASK_ENGINE）は変えない。
+OPTIONAL_ENGINES: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
+    "speech.tts.synthesize": (("tts.irodori", "tts-irodori", (IRODORI_TTS,)),),
+    "audio.sfx.generate": (("audio.moss-sfx", "sfx-moss", (MOSS_SFX,)),),
+    "audio.ambience.generate": (("audio.moss-sfx", "sfx-moss", (MOSS_SFX,)),),
+}
+
+
 def model_document(
     session: Session, *, settings: Settings | None = None, fake_enabled: bool = False
 ) -> dict:
@@ -68,6 +79,20 @@ def model_document(
                     {"id": model_id, "installed": ready} for model_id in model_ids
                 ],
             }
+        optional = []
+        for engine_id, optional_component, optional_models in OPTIONAL_ENGINES.get(task, ()):
+            optional_ready = fake_enabled or _state(session, optional_component) == "available"
+            optional.append({
+                "id": engine_id,
+                "component": optional_component,
+                "installed": optional_ready,
+                "models": [{"id": model_id, "installed": optional_ready} for model_id in optional_models],
+            })
+        if optional and task != "speech.tts.synthesize":
+            entry["engines"] = [
+                {"id": TASK_ENGINE[task], "installed": ready, "models": entry["models"]},
+                *optional,
+            ]
         if task == "speech.tts.synthesize":
             gpt_ready = fake_enabled or bool(
                 settings
@@ -93,6 +118,7 @@ def model_document(
                     "installed": gpt_ready,
                     "models": gpt_models,
                 },
+                *optional,
             ]
         tasks.append(entry)
     return {"tasks": tasks}

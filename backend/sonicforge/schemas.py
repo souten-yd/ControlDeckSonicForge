@@ -39,7 +39,7 @@ class RoutingSpec(BaseModel):
 
 class TtsPreferenceUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    engine_id: Literal["tts.qwen3", "tts.gpt-sovits"]
+    engine_id: Literal["tts.qwen3", "tts.gpt-sovits", "tts.irodori"]
     gpt_sovits_model_id: str | None = Field(default=None, min_length=1, max_length=80)
     gpt_sovits_voice_id: str | None = Field(default=None, pattern=r"^voice:[0-9a-f-]{36}$")
 
@@ -130,7 +130,9 @@ class TaskRequest(BaseModel):
             self.input.get("prompt") or self.input.get("description") or ""
         ).strip():
             raise ValueError("generation requires input.prompt or input.description")
-        limits = DURATION_LIMITS.get(self.task)
+        limits = ENGINE_DURATION_LIMITS.get(
+            (self.task, self.routing.engine or "")
+        ) or DURATION_LIMITS.get(self.task)
         if limits is not None and self.input.get("duration_sec") is not None:
             low, high = limits
             try:
@@ -232,6 +234,12 @@ DURATION_LIMITS: dict[str, tuple[float, float]] = {
     "audio.sfx.generate": (2.0, 120.0),
     "audio.ambience.generate": (2.0, 120.0),
     "music.generate": (1.0, 600.0),
+}
+# engine を選んだときだけ狭まる範囲。MOSS-SoundEffect は学習の上限が 30 秒で、
+# 内部でも常に 30 秒ぶんを作って切り出す（上流の pipeline）。
+ENGINE_DURATION_LIMITS: dict[tuple[str, str], tuple[float, float]] = {
+    ("audio.sfx.generate", "audio.moss-sfx"): (0.5, 30.0),
+    ("audio.ambience.generate", "audio.moss-sfx"): (0.5, 30.0),
 }
 # 契約に書く範囲は全 task の和集合。task ごとの正確な境目は下の検証で見る。
 DURATION_MIN = min(low for low, _ in DURATION_LIMITS.values())

@@ -1,0 +1,31 @@
+# Irodori-TTS v4.1-Small（Aratako、MIT）。日本語の読み上げ・声の注文（caption）・声の複製。
+# 上流は transformers 5 系を要るので、Qwen3-TTS（transformers 4.57）とは venv を分ける。
+# 上流の本体（irodori_tts）と DACVAE は setup の extra_install で --no-deps で入れる。
+--find-links https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.1/
+torch==2.10.0
+torchaudio==2.10.0
+numpy>=2.0,<3
+transformers>=5.12.1,<6
+tokenizers
+sentencepiece>=0.1.99,<0.2
+peft>=0.18.0
+safetensors>=0.7.0
+soundfile>=0.13,<1
+huggingface-hub>=0.34.0
+pyyaml>=6.0
+tqdm>=4.67
+einops
+# DACVAE が audiotools を使う。audiotools 本体の依存は学習・可視化向けが多いので
+# --no-deps で入れ、読むものだけを足す（MOSS の runtime と同じ扱い）。
+argbind
+julius
+pyloudnorm
+scipy
+flatten-dict
+rich
+ffmpy
+markdown2
+randomname
+importlib-resources
+# audiotools.ml が import の時点で tensorboard を読む（使いはしない）。
+tensorboard

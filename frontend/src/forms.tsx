@@ -6,7 +6,8 @@ import {
 import { api, commonParts, defaultCommon, type CommonOptions, type TtsPreferences } from "./api";
 import { AudioInput, emptySlot, type AudioSlot } from "./AudioInput";
 import {
-  BUILT_IN_SPEAKERS, GPT_SOVITS_ENGINE, LANGUAGES, LYRIC_PRESETS, MUSIC_MAX_SEC, MUSIC_MIN_SEC, MUSIC_MOODS, QWEN_ENGINE,
+  BUILT_IN_SPEAKERS, GPT_SOVITS_ENGINE, IRODORI_ENGINE, LANGUAGES, LYRIC_PRESETS, MOSS_MAX_SEC, MOSS_MIN_SEC, MOSS_SFX_COMPONENT, MOSS_SFX_ENGINE,
+  MUSIC_MAX_SEC, MUSIC_MIN_SEC, MUSIC_MOODS, QWEN_ENGINE, STABLE_AUDIO_SFX_ENGINE,
   SFX_KINDS, SFX_MAX_SEC, SFX_MIN_SEC, SPEECH_STYLES, VOCAL_LANGUAGES, type PurposeId,
 } from "./constants";
 import { CommonAdvanced, SetupGate, Stage, useGated } from "./shared";
@@ -64,6 +65,7 @@ export function SpeakForm() {
   const voices = app.use((state) => state.voices);
   const tts = app.use((state) => state.tts);
   const gptInstalled = app.use((state) => state.models?.tasks.find((item) => item.task === "speech.tts.synthesize")?.engines?.find((item) => item.id === GPT_SOVITS_ENGINE)?.installed ?? false);
+  const irodoriInstalled = app.use((state) => state.models?.tasks.find((item) => item.task === "speech.tts.synthesize")?.engines?.find((item) => item.id === IRODORI_ENGINE)?.installed ?? false);
   const expert = useExpert();
   const gated = useGated("speech.tts.synthesize");
   const [error, setError] = useState<unknown>(null);
@@ -71,6 +73,7 @@ export function SpeakForm() {
   // 声を選んでいれば、その声を作ったエンジンで話す。選んでいなければ既定のエンジン。
   const engine = voice?.engine_id || tts?.engine_id || QWEN_ENGINE;
   const gpt = engine === GPT_SOVITS_ENGINE;
+  const irodori = engine === IRODORI_ENGINE;
 
   const submit = async () => {
     setError(null);
@@ -79,13 +82,16 @@ export function SpeakForm() {
     const input: Record<string, unknown> = { text };
     if (voice) input.voice_id = voice.id;
     // 保存した声は自分の話者を持っているので上書きしない。
-    if (!gpt && !voice && expert && form.speaker) input.speaker = form.speaker;
+    if (!gpt && !irodori && !voice && expert && form.speaker) input.speaker = form.speaker;
     const preset = SPEECH_STYLES.find((item) => item.id === form.style) ?? SPEECH_STYLES[0];
-    const instruction = (expert ? form.styleInstruction.trim() : "") || preset.instruction;
-    if (!gpt && instruction) input.style = { preset: preset.id, instruction };
+    const instruction = (expert ? form.styleInstruction.trim() : "") || (irodori ? "" : preset.instruction);
+    // Irodori は日本語の自然文を caption として読む（英語の preset は効かない）。input.style は送らない。
+    if (irodori) { if (instruction) input.emotion = instruction; }
+    else if (!gpt && instruction) input.style = { preset: preset.id, instruction };
     try {
       await submitTask("speak", "/tasks", {
-        ...commonParts(expert ? form.common : defaultCommon()), task: "speech.tts.synthesize", input, content_language: form.language,
+        ...commonParts(expert ? form.common : defaultCommon(), irodori ? IRODORI_ENGINE : null), task: "speech.tts.synthesize", input,
+        content_language: irodori ? "ja" : form.language,
       });
     } catch (reason) { setError(reason); }
   };
@@ -102,32 +108,35 @@ export function SpeakForm() {
         <Select id="speak-voice" value={voice ? voice.id : ""} onChange={(voiceId) => speakForm.set({ voiceId })}
           options={[{ value: "", label: t("speak.voiceAuto") }, ...voices.map((item) => ({ value: item.id, label: `${item.name}（${t(`voice.kind.${item.source_type}`)}）` }))]} />
       </Field>
-      {!gpt && (
+      {!gpt && !irodori && (
         <Field label={t("speak.style")}>
           <Chips label={t("speak.style")} value={form.style} onChange={(style) => speakForm.set({ style })}
             choices={SPEECH_STYLES.map((item) => ({ value: item.id as string, label: t(`style.${item.id}`) }))} />
         </Field>
       )}
-      <Field label={t("speak.language")}>
-        <Chips label={t("speak.language")} value={form.language} onChange={(language) => speakForm.set({ language })} choices={languageChoices()} />
-      </Field>
+      {!irodori && (
+        <Field label={t("speak.language")}>
+          <Chips label={t("speak.language")} value={form.language} onChange={(language) => speakForm.set({ language })} choices={languageChoices()} />
+        </Field>
+      )}
       <ExpertHint items={[t("speak.engine"), t("adv.quality"), t("adv.format")]} />
       <ExpertOnly>
-        <Field label={t("speak.engine")} hint={voice?.engine_id ? t("speak.engineFromVoice") : gpt ? t("speak.engineGptHint") : t("speak.engineHint")}>
+        <Field label={t("speak.engine")} hint={voice?.engine_id ? t("speak.engineFromVoice") : gpt ? t("speak.engineGptHint") : irodori ? t("speak.engineIrodoriHint") : t("speak.engineHint")}>
           <Chips label={t("speak.engine")} value={engine} disabled={Boolean(voice?.engine_id)}
             onChange={(id) => void saveEngine(id).catch((reason) => setError(reason))}
             choices={[
               { value: QWEN_ENGINE, label: t("engine.qwen") },
               { value: GPT_SOVITS_ENGINE, label: gptInstalled ? t("engine.gptSovits") : t("engine.gptSovitsMissing"), disabled: !gptInstalled && engine !== GPT_SOVITS_ENGINE },
+              { value: IRODORI_ENGINE, label: irodoriInstalled ? t("engine.irodori") : t("engine.irodoriMissing"), disabled: !irodoriInstalled && engine !== IRODORI_ENGINE },
             ]} />
         </Field>
         {!gpt && (
-          <Field label={t("speak.styleInstruction")} htmlFor="speak-instruction" hint={t("speak.styleInstructionHint")}>
-            <TextArea id="speak-instruction" rows={2} maxLength={600} value={form.styleInstruction} placeholder={t("speak.styleInstructionPlaceholder")}
+          <Field label={irodori ? t("speak.emotion") : t("speak.styleInstruction")} htmlFor="speak-instruction" hint={irodori ? t("speak.emotionHint") : t("speak.styleInstructionHint")}>
+            <TextArea id="speak-instruction" rows={2} maxLength={600} value={form.styleInstruction} placeholder={irodori ? t("speak.emotionPlaceholder") : t("speak.styleInstructionPlaceholder")}
               onChange={(event) => speakForm.set({ styleInstruction: event.target.value })} />
           </Field>
         )}
-        {!gpt && !voice && (
+        {!gpt && !irodori && !voice && (
           <Field label={t("speak.speaker")} htmlFor="speak-speaker">
             <Select id="speak-speaker" value={form.speaker} onChange={(speaker) => speakForm.set({ speaker })}
               options={[{ value: "", label: t("speak.speakerAuto") }, ...BUILT_IN_SPEAKERS.map((item) => ({ value: item.id, label: item.label }))]} />
@@ -204,28 +213,32 @@ function PromptPreview({ base, composed }: { base: string; composed: string }) {
 }
 
 /* ── 効果音 ─────────────────────────────────────────────────────────────── */
-export const sfxForm = createStore({ prompt: "", kind: "custom", seconds: 3, loop: false, common: defaultCommon() });
+export const sfxForm = createStore({ prompt: "", kind: "custom", seconds: 3, loop: false, engine: STABLE_AUDIO_SFX_ENGINE, common: defaultCommon() });
 
 export function SfxForm() {
   useLocale();
   const form = sfxForm.use((state) => state);
   const expert = useExpert();
   const kind = SFX_KINDS.find((item) => item.id === form.kind) ?? SFX_KINDS[0];
-  const gated = useGated(kind.task);
+  const moss = form.engine === MOSS_SFX_ENGINE;
+  const [minSec, maxSec] = moss ? [MOSS_MIN_SEC, MOSS_MAX_SEC] : [SFX_MIN_SEC, SFX_MAX_SEC];
+  const mossInstalled = app.use((state) => state.models?.tasks.find((item) => item.task === kind.task)?.engines?.find((item) => item.id === MOSS_SFX_ENGINE)?.installed ?? false);
+  // MOSS を選んでいるときは game-audio ではなく sfx-moss の部品で判定する。
+  const gated = useGated(kind.task, moss ? MOSS_SFX_COMPONENT : undefined);
   const [error, setError] = useState<unknown>(null);
   const composed = composePrompt(form.prompt, kind);
   const submit = async () => {
     setError(null);
     if (!composed) { setError(t("sound.needPrompt")); return; }
-    const input: Record<string, unknown> = { prompt: composed, duration_sec: Math.min(SFX_MAX_SEC, Math.max(SFX_MIN_SEC, form.seconds)) };
+    const input: Record<string, unknown> = { prompt: composed, duration_sec: Math.min(maxSec, Math.max(minSec, form.seconds)) };
     if (form.loop) input.loop = true;
     try {
-      await submitTask("sfx", "/tasks", { ...commonParts(expert ? form.common : defaultCommon()), task: kind.task, input, content_language: "auto" });
+      await submitTask("sfx", "/tasks", { ...commonParts(expert ? form.common : defaultCommon(), moss ? MOSS_SFX_ENGINE : null), task: kind.task, input, content_language: "auto" });
     } catch (reason) { setError(reason); }
   };
   return (
     <CreateLayout purpose="sfx" onSubmit={submit} submitLabel={t("fk.create")} disabled={gated} error={error}>
-      <SetupGate capability={kind.task} />
+      <SetupGate capability={kind.task} component={moss ? MOSS_SFX_COMPONENT : undefined} />
       <Field label={t("sfx.prompt")} htmlFor="sfx-prompt">
         <TextArea id="sfx-prompt" rows={3} maxLength={2000} value={form.prompt} placeholder={t("sfx.promptPlaceholder")}
           onChange={(event) => sfxForm.set({ prompt: event.target.value })} />
@@ -235,18 +248,26 @@ export function SfxForm() {
         <Chips label={t("sfx.kind")} value={form.kind} onChange={(id) => sfxForm.set({ kind: id, seconds: SFX_KINDS.find((item) => item.id === id)?.seconds ?? 3 })}
           choices={SFX_KINDS.map((item) => ({ value: item.id as string, label: t(`sfx.kind.${item.id}`) }))} />
       </Field>
-      <Field label={t("length.label")} hint={t("sfx.lengthHint", { min: SFX_MIN_SEC, max: SFX_MAX_SEC })}>
+      <Field label={t("length.label")} hint={moss ? t("sfx.lengthHintMoss", { min: minSec, max: maxSec }) : t("sfx.lengthHint", { min: minSec, max: maxSec })}>
         <Chips label={t("length.label")} value={form.seconds} onChange={(seconds) => sfxForm.set({ seconds })}
-          choices={[2, 3, 5, 10, 30].map((seconds) => ({ value: seconds, label: secondsLabel(seconds) }))} />
+          choices={[2, 3, 5, 10, 30].filter((seconds) => seconds <= maxSec).map((seconds) => ({ value: seconds, label: secondsLabel(seconds) }))} />
       </Field>
       <Checkbox checked={form.loop} onChange={(loop) => sfxForm.set({ loop })}>{t("sound.loop")}</Checkbox>
       {form.loop && <p className="fk-hint">{t("sound.loopHint")}</p>}
-      <ExpertHint items={[t("length.exact"), t("adv.quality"), t("adv.format")]} />
+      <ExpertHint items={[t("sfx.engine"), t("length.exact"), t("adv.quality"), t("adv.format")]} />
       <ExpertOnly>
-        <Field label={t("sfx.lengthExact", { min: SFX_MIN_SEC, max: SFX_MAX_SEC })} htmlFor="sfx-seconds" hint={t("sfx.lengthExactHint")}>
-          <TextInput id="sfx-seconds" type="number" inputMode="decimal" min={SFX_MIN_SEC} max={SFX_MAX_SEC} step={0.1} value={String(form.seconds)}
-            onChange={(event) => sfxForm.set({ seconds: clampSeconds(event.target.value, 0, SFX_MAX_SEC, form.seconds) })}
-            onBlur={() => sfxForm.set({ seconds: clampSeconds(String(form.seconds), SFX_MIN_SEC, SFX_MAX_SEC, 3) })} />
+        <Field label={t("sfx.engine")} hint={moss ? t("sfx.engineMossHint") : t("sfx.engineHint")}>
+          <Chips label={t("sfx.engine")} value={form.engine}
+            onChange={(engine) => sfxForm.set({ engine, seconds: Math.min(form.seconds, engine === MOSS_SFX_ENGINE ? MOSS_MAX_SEC : SFX_MAX_SEC) })}
+            choices={[
+              { value: STABLE_AUDIO_SFX_ENGINE, label: t("engine.stableAudioSfx") },
+              { value: MOSS_SFX_ENGINE, label: mossInstalled ? t("engine.mossSfx") : t("engine.mossSfxMissing"), disabled: !mossInstalled && !moss },
+            ]} />
+        </Field>
+        <Field label={t("sfx.lengthExact", { min: minSec, max: maxSec })} htmlFor="sfx-seconds" hint={t("sfx.lengthExactHint")}>
+          <TextInput id="sfx-seconds" type="number" inputMode="decimal" min={minSec} max={maxSec} step={0.1} value={String(form.seconds)}
+            onChange={(event) => sfxForm.set({ seconds: clampSeconds(event.target.value, 0, maxSec, form.seconds) })}
+            onBlur={() => sfxForm.set({ seconds: clampSeconds(String(form.seconds), minSec, maxSec, 3) })} />
         </Field>
       </ExpertOnly>
       <CommonAdvanced value={form.common} onChange={(common) => sfxForm.set({ common })} task={kind.task} />

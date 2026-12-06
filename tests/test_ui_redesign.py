@@ -484,3 +484,28 @@ def test_lists_do_not_fetch_audio_until_play_is_pressed():
     library = views[views.index("export function LibraryView"):views.index("export function ActivityView")]
     assert "<LazyAudio" in library and "<audio" not in library
     assert "<audio" not in _read("src/batch.tsx")
+
+
+def test_new_engines_are_selectable_and_sent_only_when_chosen():
+    """MOSS（効果音）と Irodori（読み上げ）を画面で選べ、選んだときだけ routing.engine に入ること。
+
+    既定（Stable Audio / Qwen3）は変えない。Irodori は日本語専用で、言い方は input.emotion に
+    日本語の自然文で送る（英語 preset の input.style は効かない）。MOSS は 0.5〜30 秒で、
+    判定は game-audio ではなく sfx-moss の部品で行う。
+    """
+    constants = _read("src/constants.ts")
+    forms = _read("src/forms.tsx")
+    messages = _read("src/messages.ts")
+    assert 'IRODORI_ENGINE = "tts.irodori"' in constants and 'MOSS_SFX_ENGINE = "audio.moss-sfx"' in constants
+    assert "MOSS_MIN_SEC = 0.5" in constants and "MOSS_MAX_SEC = 30" in constants
+    for component in ("sfx-moss", "tts-irodori"):
+        assert f'{{ id: "{component}", profile: "{component}", expert: true }}' in constants
+    assert '"hq-audio"' in constants
+    # 既定では engine を送らない（null のまま）。選んだときだけ入る。
+    assert "moss ? MOSS_SFX_ENGINE : null" in forms and "irodori ? IRODORI_ENGINE : null" in forms
+    assert "input.emotion = instruction" in forms and 'content_language: irodori ? "ja"' in forms
+    assert 'useGated(kind.task, moss ? MOSS_SFX_COMPONENT : undefined)' in forms
+    # 日英の文言が両方にあること（ja と en の 2 回ずつ）。
+    for key in ("component.sfx-moss", "component.tts-irodori", "engine.irodori", "sfx.engine", "speak.emotion",
+                "model.OpenMOSS-Team/MOSS-SoundEffect-v2.0", "model.Aratako/Irodori-TTS-v4.1-Small", "setup.profile.hq-audio"):
+        assert messages.count(f'"{key}"') == 2, key

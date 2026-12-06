@@ -19,7 +19,9 @@ from .db import AppPreference, TtsModelPack, Voice
 QWEN_ENGINE = "tts.qwen3"
 GPT_SOVITS_ENGINE = "tts.gpt-sovits"
 BASE_GPT_MODEL = "lj1995/GPT-SoVITS"
-ENGINE_IDS = frozenset({QWEN_ENGINE, GPT_SOVITS_ENGINE})
+# 日本語専用の高品質な読み上げ。tts-irodori の部品を入れたときだけ使える。
+IRODORI_ENGINE = "tts.irodori"
+ENGINE_IDS = frozenset({QWEN_ENGINE, GPT_SOVITS_ENGINE, IRODORI_ENGINE})
 MODEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 MAX_ARCHIVE_BYTES = 8 * 1024**3
 MAX_EXPANDED_BYTES = 12 * 1024**3

@@ -220,3 +220,14 @@ def test_localization_batch_validates_dictionaries():
     TaskRequest(task="speech.localization.batch", input={"batch_id": "loc:x", "reading_dictionaries": ["chaoshead"]})
     with pytest.raises(ValueError):
         TaskRequest(task="speech.localization.batch", input={"batch_id": "loc:x", "reading_dictionaries": "chaoshead"})
+
+
+def test_dropped_words_are_not_dictionary_candidates():
+    pytest.importorskip("fugashi")
+    pytest.importorskip("unidic_lite")
+    spec = importlib.util.spec_from_file_location("check_worker", ROOT / "worker_packs/speech_check/worker.py")
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    # 終わりの「ゆっくり休んでください」が抜けた（2026-12-07 の実測）。読み落としで、辞書の候補ではない。
+    dropped = worker.compare("これで先へ進めます。ゆっくり休んでください。", "これで先へ進めます")
+    assert dropped["mismatches"] == []

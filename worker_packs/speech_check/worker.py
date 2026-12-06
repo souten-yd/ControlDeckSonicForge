@@ -128,7 +128,8 @@ def compare(expected_text: str, heard_text: str) -> dict:
     seen: set[str] = set()
     matcher = difflib.SequenceMatcher(None, expected, heard, autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag in {"equal", "insert"}:
+        # 辞書の候補は「別の音に読んだ」所だけ。抜け（delete）は読み落としで、辞書では直らない。
+        if tag != "replace":
             continue
         touched = sorted({owner[k] for k in range(i1, i2)})
         if not touched:
@@ -144,7 +145,7 @@ def compare(expected_text: str, heard_text: str) -> dict:
         offset_start = j1 - (i1 - start)
         offset_end = j2 + (start + len(reading) - i2)
         heard_part = heard[max(0, offset_start):max(0, offset_end)]
-        if surface in seen:
+        if not heard_part or surface in seen:
             continue
         seen.add(surface)
         mismatches.append({"term": surface, "expected": reading, "heard": heard_part})

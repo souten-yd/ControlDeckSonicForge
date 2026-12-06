@@ -26,3 +26,6 @@ rich
 ffmpy
 markdown2
 randomname
+importlib-resources
+# audiotools.ml が import の時点で tensorboard を読む（使いはしない）。
+tensorboard

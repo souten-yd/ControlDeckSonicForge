@@ -76,6 +76,20 @@ def _resolve_device(requested: str) -> str:
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
+def _load_with_soundfile(path, *args, **kwargs):
+    """torchaudio.load の代わり。torchaudio 2.10 の load は torchcodec（FFmpeg）を要るが、
+    この runtime には入れていない。見本の音は wav/flac/ogg なので soundfile で読める。
+
+    実測 2026-12-07: 見本を参照にすると「TorchCodec is required for load_with_torchcodec」
+    で落ちた（上流の _load_audio は RuntimeError しか拾わない）。
+    """
+    import soundfile as sf
+    import torch
+
+    data, rate = sf.read(str(path), dtype="float32", always_2d=True)
+    return torch.from_numpy(data.T.copy()), int(rate)
+
+
 def _runtime(device: str):
     precision = "bf16" if device != "cpu" else "fp32"
     key = (device, precision)
@@ -83,6 +97,9 @@ def _runtime(device: str):
     if cached is not None:
         return cached
     with redirect_stdout(sys.stderr):
+        import torchaudio
+
+        torchaudio.load = _load_with_soundfile
         from irodori_tts.inference_runtime import InferenceRuntime, RuntimeKey
 
         checkpoint = _snapshot(MODEL_ID, MODEL_REVISION) / "model.safetensors"

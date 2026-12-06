@@ -120,6 +120,9 @@ def handle(payload: dict) -> None:
             f"MOSS-SoundEffect makes {MIN_SECONDS:g} to {MAX_SECONDS:g} seconds"
         )
     steps = STEPS.get(str(request.get("quality") or "balanced"), STEPS["balanced"])
+    if os.environ.get("SONICFORGE_MOSS_STEPS"):
+        # 段数と出来の関係を測るためだけの上書き（運用では使わない）。
+        steps = max(1, int(os.environ["SONICFORGE_MOSS_STEPS"]))
     seed = request.get("seed")
     if seed is None:
         seed = int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF

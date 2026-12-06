@@ -197,3 +197,14 @@ def test_moss_trims_only_the_silent_tail():
     trimmed, seconds = worker.trim_trailing_silence(audio, rate)
     assert 0.9 < seconds < 1.0
     assert len(trimmed) >= rate
+
+
+def test_moss_lowers_only_overs():
+    np = pytest.importorskip("numpy")
+    worker = _load("moss_worker_peak", "worker_packs/moss_sfx/worker.py")
+    quiet = np.full(10, 0.5, dtype="float32")
+    same, gain = worker.limit_peak(quiet)
+    assert gain == 0.0 and float(same.max()) == 0.5
+    loud = np.array([1.3, -0.2], dtype="float32")
+    lowered, gain = worker.limit_peak(loud)
+    assert gain < 0 and abs(float(np.abs(lowered).max()) - worker.PEAK_CEILING) < 1e-6

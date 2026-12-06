@@ -37,6 +37,10 @@ SILENCE_RATIO = 0.01
 SILENCE_WINDOW_SEC = 0.01
 SILENCE_KEEP_SEC = 0.05
 MIN_KEPT_SEC = 0.05
+# 書き出す前の山の上限（-1 dBFS）。MOSS の VAE の出力は ±1 を超えることがあり、
+# 24bit の整数へ書くと超えた分が切れる（実測 2026-12-07: CPU 100 段の base_artillery
+# が標本の山 0.0 dBFS に張り付いた）。超えたときだけ全体を下げ、形は変えない。
+PEAK_CEILING = 10 ** (-1 / 20)
 
 _PIPELINES: dict[tuple[str, str], object] = {}
 
@@ -66,6 +70,17 @@ def trim_trailing_silence(audio, sample_rate: int):
     if keep >= len(mono):
         return audio, 0.0
     return audio[:keep], (len(mono) - keep) / sample_rate
+
+
+def limit_peak(audio):
+    """山が PEAK_CEILING を超えていれば全体を下げる。下げた dB を返す（超えなければ 0）。"""
+    import numpy as np
+
+    peak = float(np.abs(audio).max()) if audio.size else 0.0
+    if peak <= PEAK_CEILING:
+        return audio, 0.0
+    gain = PEAK_CEILING / peak
+    return (audio * gain).astype("float32"), round(float(20 * np.log10(gain)), 2)
 
 
 def _model_dir() -> str:
@@ -177,6 +192,7 @@ def handle(payload: dict) -> None:
     if task == "audio.sfx.generate":
         # 単発の効果音は後ろの無音を落とす。環境音は途切れず続くものなので触らない。
         wav, trimmed_sec = trim_trailing_silence(wav, sample_rate)
+    wav, gain_db = limit_peak(wav)
     out = work / "output.wav"
     sf.write(out, wav, sample_rate, subtype="PCM_24")
     finished = time.monotonic()
@@ -184,6 +200,7 @@ def handle(payload: dict) -> None:
         "duration_requested": duration,
         "duration_sec": round(len(wav) / sample_rate, 3),
         "trimmed_tail_sec": round(trimmed_sec, 3),
+        "peak_gain_db": gain_db,
         "device": device,
         "sample_rate": sample_rate,
         "steps": steps,

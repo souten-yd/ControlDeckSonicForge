@@ -336,6 +336,10 @@ def handle(payload: dict) -> None:
             cursor += len(array)
         sf.write(output, np.concatenate(pieces), sr)
     else:
+        # 1 本でも境目を添える。声を作るとき、感情を neutral だけにすると見本は 1 本で、
+        # 呼んだ側は「1 本そろったか」を segments の数で見る（実測 2026-12-07:
+        # emotions=["neutral"] で voice_sample_incomplete「0 本」で断られた）。
+        segments.append({"start": 0, "end": len(wavs[0])})
         sf.write(output, wavs[0], sr)
     _emit(
         {

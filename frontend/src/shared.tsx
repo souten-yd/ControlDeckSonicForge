@@ -5,6 +5,7 @@ import {
   type MenuItem,
 } from "@forge/kit";
 import { assetContentUrl, host, type Asset, type CommonOptions, type Job } from "./api";
+import { AppliedReadings, SpeechCheckView, type SpeechCheck } from "./readings";
 import { QUALITIES, type PurposeId } from "./constants";
 import { app, cancelJob, deleteAssets, downloadAssets, isActive, jobView, navigate, setupNeededFor, taskLabel } from "./state";
 
@@ -148,6 +149,8 @@ function ResultCard({ job, timestamps }: { job: Job; timestamps: boolean }) {
         </Row>
         {job.summary && <p className="fk-hint sf-clamp">{job.summary}</p>}
         {assetId && <audio className="fk-audio" controls preload="metadata" src={assetContentUrl(assetId)} />}
+        <SpeechCheckView check={job.result?.speech_check as SpeechCheck | undefined} />
+        <AppliedReadings applied={job.result?.readings_applied} />
         {text && <div className="fk-pre fk-prose" data-transcript>{text}</div>}
         {job.result?.language && text ? <p className="fk-hint">{t("result.language", { language: String(job.result.language) })}</p> : null}
         <Row wrap>

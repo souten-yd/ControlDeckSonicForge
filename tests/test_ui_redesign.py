@@ -509,3 +509,14 @@ def test_new_engines_are_selectable_and_sent_only_when_chosen():
     for key in ("component.sfx-moss", "component.tts-irodori", "engine.irodori", "sfx.engine", "speak.emotion",
                 "model.OpenMOSS-Team/MOSS-SoundEffect-v2.0", "model.Aratako/Irodori-TTS-v4.1-Small", "setup.profile.hq-audio"):
         assert messages.count(f'"{key}"') == 2, key
+
+
+def test_reading_dictionary_and_speech_check_reach_the_built_screen():
+    """読みの辞書の画面・読み上げの要求の新しい項目・検査結果の描画が、成果物に入っていること。"""
+    built = _read("app.js")
+    assert "/readings" in built and "/entries/delete" in built and "/import" in built
+    assert "reading_dictionaries" in built and "speech_check" in built
+    assert "dictionary_candidates" in built and "data-candidate-add" in built
+    # 辞書と検査はエキスパートの項目。既定（auto・辞書なし）のときは何も送らない。
+    forms = _read("src/forms.tsx")
+    assert "expert && form.readingDictionaries.length" in forms and 'form.speechCheck !== "auto"' in forms

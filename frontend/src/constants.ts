@@ -98,12 +98,13 @@ export const SETUP_COMPONENTS: { id: string; profile: string | null; expert?: bo
   { id: "speech-essentials", profile: "speech-essentials" },
   { id: "game-audio", profile: "game-audio" },
   { id: "music", profile: "music" },
+  { id: "speech-check", profile: "speech-check" },
   { id: "gpt-sovits", profile: "gpt-sovits", expert: true },
   { id: "sfx-moss", profile: "sfx-moss", expert: true },
   { id: "tts-irodori", profile: "tts-irodori", expert: true },
   { id: "core", profile: null, expert: true },
 ];
-export const SETUP_PROFILES = ["speech-essentials", "gpt-sovits", "sfx-moss", "tts-irodori", "hq-audio", "game-audio", "music", "full-studio", "cpu-essentials"];
+export const SETUP_PROFILES = ["speech-essentials", "gpt-sovits", "sfx-moss", "tts-irodori", "speech-check", "hq-audio", "game-audio", "music", "full-studio", "cpu-essentials"];
 export const STABILITY_TERMS = "stability-ai-community-license";
 
 export const PIPELINE_PRESETS = [

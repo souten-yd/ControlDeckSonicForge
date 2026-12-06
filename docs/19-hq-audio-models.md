@@ -52,14 +52,15 @@ Status: 評価中（2026-12-07）。既定の道（Qwen3-TTS・Stable Audio 3 Sm
 - Irodori の GPU（注文文だけ・Qwen3 の声の見本を参照）と Qwen3-TTS（同じ声）。`jobs.IRODORI_PEAK_BYTES`（仮の 4 GiB）を実測へ直す。
 - ACE-Step 1.5: turbo＋LM 0.6B（今の既定）・turbo＋LM 1.7B・sft 50 段＋CFG 7.0 を 3 曲で。
 
-## 4. 導入判断の一覧
+## 4. 導入判断の一覧（2026-12-07 04:00 時点）
 
-GPU の測定のあとに確定する。今の見込み:
+聞き比べの場所: ControlDeck の `output/sonicforge-hq-audition/index.html`（自動では鳴らない）と `measurements.md`。GPU の測定は音の班の制作が終わるまで止めている。
 
-| 候補 | ライセンス | VRAM | 速さ | 測定 | 聞き比べの場所 | 判断 |
-|---|---|---|---|---|---|---|
-| MOSS-SoundEffect v2.0 | Apache-2.0 | 未測（仮 10 GiB） | CPU 8 段 5 秒で 71 秒、GPU 未測 | GPU 待ち | `output/sonicforge-hq-audition/index.html` の効果音 | GPU の測定で決める |
-| Irodori-TTS v4.1-Small | MIT | 未測（仮 4 GiB） | CPU で 1 文 25〜41 秒 | CER 平均 0.065・クリップ 0 | 同 台詞 | 日本語の台詞の候補として推し（GPU の測定と Qwen3 との聞き比べで確定） |
-| MiniMax Music 3 | 独自（表示義務あり） | 57 GB で載らない | — | — | — | **見送り**（CUDA 専用・32 GB に載らない・画面への表示義務） |
-| Stable Audio 3 Medium | Stability Community（gated） | — | — | — | — | **見送り**（10.45 GB で条件の 10 GB を超える） |
-| ACE-Step 1.5 の設定替え | MIT | 未測 | 未測 | GPU 待ち | 同 BGM | GPU の測定で決める |
+| 候補 | ライセンス | VRAM | 速さ | 測定 | 判断 |
+|---|---|---|---|---|---|
+| **Stable Audio の clamp の直し**（既定の効果音） | — | 変わらない | 変わらない（CPU 1 本 9 秒） | 満値を超えた 4/10 本が切れずに -1 dBFS に収まる。クリップの連 67 → 0。超えなかった音は元と同じ | **推し（0.8.0 に入れた）**。ChaosHead の効果音を作り直すなら入れ替え後に |
+| **Irodori-TTS v4.1-Small**（日本語の台詞） | MIT（悪用の禁止を上流が明記） | GPU 未測（仮 4 GiB。重みは約 1 GB） | CPU で 1 本 20〜41 秒（fast 24 段は約 40% 速い） | 5 本の CER 平均 0.065（fast 0.053）。クリップ 0。文の間に完全な無音の間 | **推し（選べる道として）**。日本語の注文文で声を作れる。既定の Qwen3-TTS は変えない。Qwen3 の声の複製で読ませた比べは GPU 待ち |
+| **MOSS-SoundEffect v2.0**（効果音・環境音） | Apache-2.0（学習データの出どころの問い #218 は未回答） | 約 17 GB（1 回の観測） | CPU で 1 本 9〜10 分（常に 30 秒ぶんを作る）。GPU 未測 | 帯域が広い（95% 帯域 4.9 kHz）・音が大きい（-10.6 LUFS）・低域の割合は低い（0.29） | **保留**。GPU（gfx1201）で正しく動くか未確認（上流は VAE の復号を fp32 で回す）。17 GB は他の生成と並べにくい。確かめるまで既定にも推奨にもしない |
+| ACE-Step 1.5 の設定替え（turbo＋LM 1.7B・sft 50 段） | MIT | 未測（20 GB 帯） | 未測 | 未測（sft の重み 4.8 GB は取得済み） | **GPU 待ち**。音の班と同じ VRAM 帯なので、制作が終わってから |
+| MiniMax Music 3 | 独自（商用で画面への表示義務・年商 2,000 万ドル超は別許可・機械生成の表示） | 57 GB | — | — | **見送り**（CUDA 専用・32 GB に載らない・表示義務がゲームの画面に及ぶ） |
+| Stable Audio 3 Medium | Stability Community（gated） | 重み 10.45 GB | — | — | **見送り**（条件の 10 GB を超える） |

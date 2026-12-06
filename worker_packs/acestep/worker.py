@@ -66,6 +66,27 @@ QUANT_INCLUDE = ["decoder*"]
 QUANT_EXCLUDE = ["*tokenizer*", "*detokenizer*"]
 
 
+class QuantoMissingError(RuntimeError):
+    pass
+
+
+def _require_quanto() -> None:
+    """int8 の道に入る前に、要る部品があるかを確かめる。
+
+    0.7.0 の runtime には optimum-quanto が入っておらず、GPU が混んでいて
+    この道へ落ちると「No module named 'optimum'」とだけ出て落ちた
+    （2026-12-07、ChaosHead の音の班）。何をすれば直るのかを言って断る。
+    """
+    try:
+        import optimum.quanto  # noqa: F401
+    except ImportError as exc:
+        raise QuantoMissingError(
+            "music runtime lacks optimum-quanto, which the small-VRAM (int8 + offload) "
+            "route needs. Re-run SonicForge setup for the music component to rebuild "
+            "the runtime, or free GPU memory so the full-residency route can be used."
+        ) from exc
+
+
 def _int8_cache_dir(checkpoints: str, dit_model: str) -> Path:
     return Path(checkpoints) / f"{dit_model}-int8"
 
@@ -218,6 +239,7 @@ def _handlers(project_root: str, checkpoints: str, device: str, dit_model: str, 
         else:
             # 枠が小さい。bf16/fp32 のまま GPU へ載せると、そこで OOM する。
             # CPU で読んでから int8 を当て、そのあとで GPU へ移す。
+            _require_quanto()
             status, ok = dit.initialize_service(
                 project_root=project_root,
                 config_path=dit_model,

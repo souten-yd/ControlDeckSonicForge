@@ -28,6 +28,41 @@ MIN_KEPT_SEC = 0.05           # 全部無音に見えても、これだけは残
 PEAK_CEILING = 10 ** (-1 / 20)
 
 
+class _KeepOvers:
+    """上流の generate の最後の `clamp(-1, 1)` だけを外す間の文脈。
+
+    stable_audio_3 の StableAudio.generate は復号した波形を `clamp(-1, 1)` して返す
+    （model.py。生成の道で -1〜1 の clamp はここだけ。他は gradio の画面と学習の
+    データ読み）。超えた所を平らに切るので、あとで音量を下げても歪みは残る。
+    この間だけ float32 の 3 次元の波形への clamp(-1, 1) を素通しにし、山は
+    _limit_peak で全体を下げて収める。
+    """
+
+    def __enter__(self):
+        import torch
+
+        self._torch = torch
+        self._original = torch.Tensor.clamp
+        original = self._original
+
+        def clamp(tensor, *args, **kwargs):
+            if (
+                args == (-1, 1)
+                and not kwargs
+                and tensor.dtype == torch.float32
+                and tensor.dim() == 3
+            ):
+                return tensor
+            return original(tensor, *args, **kwargs)
+
+        torch.Tensor.clamp = clamp
+        return self
+
+    def __exit__(self, *exc):
+        self._torch.Tensor.clamp = self._original
+        return False
+
+
 def _limit_peak(audio):
     """山が PEAK_CEILING を超えていれば全体を下げる。下げた dB を返す（超えなければ 0）。"""
     import numpy as np
@@ -135,7 +170,7 @@ def handle(payload: dict) -> None:
             "message": "Generating sound effect",
         }
     )
-    with redirect_stdout(sys.stderr):
+    with redirect_stdout(sys.stderr), _KeepOvers():
         audio = model.generate(
             prompt=prompt,
             duration=duration,

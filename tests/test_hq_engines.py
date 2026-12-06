@@ -219,3 +219,14 @@ def test_stable_audio_lowers_only_overs():
     assert gain < 0 and abs(float(np.abs(lowered).max()) - worker.PEAK_CEILING) < 1e-6
     quiet = np.array([[0.5, -0.5]], dtype="float32")
     assert worker._limit_peak(quiet)[1] == 0.0
+
+
+def test_stable_audio_keeps_overs_only_inside_the_context():
+    """上流の最後の clamp(-1, 1) だけを外し、抜けたら元へ戻す。"""
+    torch = pytest.importorskip("torch")
+    worker = _load("stable_worker_clamp", "worker_packs/stable_audio3/worker.py")
+    wave = torch.tensor([[[1.5, -2.0]]], dtype=torch.float32)
+    with worker._KeepOvers():
+        assert float(wave.clamp(-1, 1).abs().max()) == 2.0
+        assert float(wave.clamp(0, 1).max()) == 1.0  # 他の clamp は効く
+    assert float(wave.clamp(-1, 1).abs().max()) == 1.0

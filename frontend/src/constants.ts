@@ -31,6 +31,9 @@ export const CAPABILITY_COMPONENT: Record<string, string> = {
    2 秒未満は受け付けても使える音にならない（実測）ので、画面でも 2 秒から。 */
 export const SFX_MIN_SEC = 2;
 export const SFX_MAX_SEC = 120;
+/* MOSS-SoundEffect v2.0 の長さは 0.5〜30 秒（サーバーが engine ごとに範囲外を断る）。 */
+export const MOSS_MIN_SEC = 0.5;
+export const MOSS_MAX_SEC = 30;
 export const MUSIC_MIN_SEC = 1;
 export const MUSIC_MAX_SEC = 600;
 
@@ -85,6 +88,10 @@ export const BUILT_IN_SPEAKERS = [
 
 export const QWEN_ENGINE = "tts.qwen3";
 export const GPT_SOVITS_ENGINE = "tts.gpt-sovits";
+export const IRODORI_ENGINE = "tts.irodori";
+export const STABLE_AUDIO_SFX_ENGINE = "audio.stable-audio-3";
+export const MOSS_SFX_ENGINE = "audio.moss-sfx";
+export const MOSS_SFX_COMPONENT = "sfx-moss";
 export const GPT_SOVITS_BASE_MODEL = "lj1995/GPT-SoVITS";
 
 export const SETUP_COMPONENTS: { id: string; profile: string | null; expert?: boolean }[] = [
@@ -92,9 +99,11 @@ export const SETUP_COMPONENTS: { id: string; profile: string | null; expert?: bo
   { id: "game-audio", profile: "game-audio" },
   { id: "music", profile: "music" },
   { id: "gpt-sovits", profile: "gpt-sovits", expert: true },
+  { id: "sfx-moss", profile: "sfx-moss", expert: true },
+  { id: "tts-irodori", profile: "tts-irodori", expert: true },
   { id: "core", profile: null, expert: true },
 ];
-export const SETUP_PROFILES = ["speech-essentials", "gpt-sovits", "game-audio", "music", "full-studio", "cpu-essentials"];
+export const SETUP_PROFILES = ["speech-essentials", "gpt-sovits", "sfx-moss", "tts-irodori", "hq-audio", "game-audio", "music", "full-studio", "cpu-essentials"];
 export const STABILITY_TERMS = "stability-ai-community-license";
 
 export const PIPELINE_PRESETS = [

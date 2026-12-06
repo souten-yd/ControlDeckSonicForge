@@ -111,7 +111,12 @@ export function capabilityOf(state: AppState, id: string | undefined) {
   return id ? state.capabilities?.capabilities.find((item) => item.id === id) ?? null : null;
 }
 /** その機能に準備が要るか。要るなら、準備する部品の ID を返す。 */
-export function setupNeededFor(state: AppState, capabilityId: string | undefined): string | null {
+export function setupNeededFor(state: AppState, capabilityId: string | undefined, engineComponent?: string): string | null {
+  // 別の部品で動く engine を選んでいるときは、その部品だけで判定する（game-audio が無くても MOSS が入っていれば作れる）。
+  if (engineComponent) {
+    if (!state.setup) return null;
+    return state.setup.components.find((item) => item.id === engineComponent)?.state === "available" ? null : engineComponent;
+  }
   const capability = capabilityOf(state, capabilityId);
   if (!capability || capability.state === "available") return null;
   return CAPABILITY_COMPONENT[capability.id] || "speech-essentials";

@@ -24,6 +24,11 @@ PROFILE_COMPONENTS = {
     "game-audio": ["game-audio"],
     "music": ["music"],
     "full-studio": ["speech-essentials", "gpt-sovits", "game-audio", "music"],
+    # 高品質の追加の部品。どれも GPU（ROCm）で動かし、既定の道（Qwen3-TTS・
+    # Stable Audio・ACE-Step）は変えない。選んだときだけ使う。
+    "sfx-moss": ["sfx-moss"],
+    "tts-irodori": ["tts-irodori"],
+    "hq-audio": ["sfx-moss", "tts-irodori"],
     "cpu-essentials": ["speech-essentials"],
     "custom": [],
 }
@@ -38,6 +43,35 @@ WHISPER_TURBO = "openai/whisper-large-v3-turbo"
 STABLE_AUDIO_SMALL_SFX = "stabilityai/stable-audio-3-small-sfx"
 ACESTEP_DIT = "acestep-v15-turbo"
 ACESTEP_LM = "acestep-5Hz-lm-0.6B"
+MOSS_SFX = "OpenMOSS-Team/MOSS-SoundEffect-v2.0"
+IRODORI_TTS = "Aratako/Irodori-TTS-v4.1-Small"
+IRODORI_CODEC = "Aratako/Semantic-DACVAE-Japanese-32dim"
+
+# 取得する版を固定するモデル。固定しないと、上流が重みを差し替えた日から黙って
+# 別のモデルになる（音も読みも変わるのに、記録には同じ名前しか残らない）。
+# 版を上げるときはここを書き換え、聞き比べと試験を通してから出す。
+MODEL_REVISIONS = {
+    MOSS_SFX: "517659da401f2702565ddafda9379efc7ccfc6ab",
+    IRODORI_TTS: "2b28324dc263ed5e6638b3cf3dd94c82ead07b4b",
+    IRODORI_CODEC: "47376ee24834d7a05a48ebabfe3cde29b3c5e214",
+}
+# 配布元が名乗るライセンス（Hugging Face のカードの license 欄）。整備の記録と
+# 生成物の出どころに残す。同意の手続きが要るものは required_terms で別に持つ。
+MODEL_LICENSES = {
+    MOSS_SFX: "apache-2.0",
+    IRODORI_TTS: "mit",
+    IRODORI_CODEC: "mit",
+}
+# 上流のコード。重みと同じく版を固定する。
+MOSS_SFX_SOURCE = (
+    "git+https://github.com/OpenMOSS/MOSS-TTS@6d24d68d3cb785c9ce8b627e18e1ae83c162c7f0"
+    "#subdirectory=moss_soundeffect_v2"
+)
+IRODORI_SOURCE = "git+https://github.com/Aratako/Irodori-TTS@f01c08cd40c0afa62a862439a5de12f6dcf62054"
+DACVAE_SOURCE = "git+https://github.com/facebookresearch/dacvae@414c20785fc3a28373073ea8ef7a1316eeeaca6e"
+# audiotools は DAC VAE の読み書きにだけ使う。本体の依存（protobuf<3.20・tensorboard
+# など）は学習と可視化のためのもので、--no-deps で入れて要るものは requirements に書く。
+AUDIOTOOLS_SOURCE = "descript-audiotools==0.7.2"
 
 
 class SetupError(RuntimeError):
@@ -291,7 +325,42 @@ def runtime_specs(
                 engine_models=(ACESTEP_DIT, ACESTEP_LM),
             )
         )
+
+    if "sfx-moss" in components:
+        specs.append(
+            RuntimeSpec(
+                "sfx-moss",
+                "sfx-moss-rocm",
+                settings.repo_root / "runtimes" / "sfx-moss-rocm" / "requirements.txt",
+                # runtime 約 9GB + 重み 11.2GB。
+                22_000_000_000,
+                extra_install=(AUDIOTOOLS_SOURCE, MOSS_SFX_SOURCE),
+                smoke_imports=("torch", "audiotools", "moss_soundeffect_v2"),
+                prefetch_models=(MOSS_SFX,),
+            )
+        )
+
+    if "tts-irodori" in components:
+        specs.append(
+            RuntimeSpec(
+                "tts-irodori",
+                "tts-irodori-rocm",
+                settings.repo_root / "runtimes" / "tts-irodori-rocm" / "requirements.txt",
+                # runtime 約 8GB + 重み 3.5GB。
+                13_000_000_000,
+                extra_install=(AUDIOTOOLS_SOURCE, DACVAE_SOURCE, IRODORI_SOURCE),
+                smoke_imports=("torch", "dacvae", "irodori_tts.inference_runtime"),
+                prefetch_models=(IRODORI_TTS, IRODORI_CODEC),
+            )
+        )
     return specs
+
+
+# GPU でだけ確かめた部品。CPU でも import はできるが、速さも出来も測っていない。
+GPU_ONLY_COMPONENTS = frozenset({"sfx-moss", "tts-irodori"})
+STATUS_COMPONENTS = (
+    "core", "speech-essentials", "gpt-sovits", "game-audio", "music", "sfx-moss", "tts-irodori",
+)
 
 
 def _blockers(specs: list[RuntimeSpec]) -> list[str]:
@@ -305,6 +374,10 @@ def _blockers(specs: list[RuntimeSpec]) -> list[str]:
             )
         if spec.component == "gpt-sovits" and detect_backend() != "rocm":
             result.append("GPT-SoVITS currently requires the Linux ROCm route")
+        if spec.component in GPU_ONLY_COMPONENTS and detect_backend() != "rocm":
+            result.append(f"{spec.component} currently requires the Linux ROCm route")
+        if spec.component == "sfx-moss" and sys.version_info[:2] < (3, 12):
+            result.append("MOSS-SoundEffect runtime requires Python 3.12 or newer")
         if spec.component == "music" and not (3, 11) <= sys.version_info[:2] < (3, 13):
             result.append("ACE-Step runtime requires Python 3.11 or 3.12")
     return result
@@ -329,7 +402,7 @@ def status(session: Session) -> dict:
                 ),
                 "detail": rows[cid].detail if cid in rows else {},
             }
-            for cid in ["core", "speech-essentials", "gpt-sovits", "game-audio", "music"]
+            for cid in STATUS_COMPONENTS
         ],
     }
 
@@ -442,6 +515,9 @@ def _fingerprint(spec: RuntimeSpec) -> str:
     for model in (*spec.prefetch_models, *spec.engine_models):
         h.update(b"\0model\0")
         h.update(model.encode())
+        if model in MODEL_REVISIONS:
+            h.update(b"@")
+            h.update(MODEL_REVISIONS[model].encode())
     if spec.model_preparer:
         h.update(b"\0preparer\0")
         h.update(spec.model_preparer.read_bytes())
@@ -508,13 +584,25 @@ async def _prefetch_models(
         "from pathlib import Path\n"
         "from huggingface_hub import snapshot_download\n"
         "out=[]\n"
+        "pins=json.loads(sys.argv[2])\n"
         "for repo in json.loads(sys.argv[1]):\n"
-        " p=Path(snapshot_download(repo_id=repo)).resolve()\n"
+        " p=Path(snapshot_download(repo_id=repo,revision=pins.get(repo))).resolve()\n"
         " out.append({'repo':repo,'snapshot':str(p),'revision':p.name})\n"
         "print(json.dumps(out))"
     )
+    pins = {
+        repo: MODEL_REVISIONS[repo]
+        for repo in spec.prefetch_models
+        if repo in MODEL_REVISIONS
+    }
     raw = await _run_process(
-        [str(python), "-c", code, json.dumps(list(spec.prefetch_models))],
+        [
+            str(python),
+            "-c",
+            code,
+            json.dumps(list(spec.prefetch_models)),
+            json.dumps(pins),
+        ],
         env=env,
         capture=True,
     )
@@ -522,7 +610,22 @@ async def _prefetch_models(
         value = json.loads(raw.strip().splitlines()[-1])
     except (json.JSONDecodeError, IndexError) as exc:
         raise SetupError("model prefetch returned invalid metadata") from exc
-    return value if isinstance(value, list) else []
+    if not isinstance(value, list):
+        return []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        repo = item.get("repo")
+        pinned = MODEL_REVISIONS.get(repo)
+        # 固定した版と違う snapshot が返ったら使わない。黙って別の重みで動かさない。
+        if pinned and item.get("revision") != pinned:
+            raise SetupError(
+                f"model prefetch returned {repo}@{item.get('revision')}, expected {pinned}"
+            )
+        if repo in MODEL_LICENSES:
+            item["license"] = MODEL_LICENSES[repo]
+        item["source"] = f"https://huggingface.co/{repo}"
+    return value
 
 
 async def _prepare_engine_models(

@@ -45,9 +45,9 @@ export function assetTags(asset: Asset): string[] {
 }
 
 /** 準備が済んでいない機能の前に出す。出口（設定を開く）を必ず添える。 */
-export function SetupGate({ capability }: { capability: string | undefined }) {
+export function SetupGate({ capability, component: engineComponent }: { capability: string | undefined; component?: string }) {
   useLocale();
-  const component = app.use((state) => setupNeededFor(state, capability));
+  const component = app.use((state) => setupNeededFor(state, capability, engineComponent));
   if (!component) return null;
   return (
     <Notice tone="warn" actions={<Button size="sm" variant="primary" data-open-setup onClick={() => navigate("settings")}>{t("fk.openSettings")}</Button>}>
@@ -56,7 +56,7 @@ export function SetupGate({ capability }: { capability: string | undefined }) {
     </Notice>
   );
 }
-export const useGated = (capability: string | undefined): boolean => app.use((state) => setupNeededFor(state, capability) !== null);
+export const useGated = (capability: string | undefined, engineComponent?: string): boolean => app.use((state) => setupNeededFor(state, capability, engineComponent) !== null);
 
 /** 区切りごとの時刻は、返ってきたときだけ添える。無い経路で嘘の時刻は出さない。 */
 export function transcriptText(result: Job["result"], timestamps: boolean): string {

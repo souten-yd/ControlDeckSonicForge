@@ -1,0 +1,31 @@
+# MOSS-SoundEffect v2.0（OpenMOSS、Apache-2.0）。効果音・環境音を 48kHz で作る。
+# 上流の pyproject は CUDA の torch 2.9 と gradio を前提にしている。ここでは AMD の公式
+# ROCm 7.2.1 の torch を使い、推論に要るものだけを入れる（gradio・学習用は入れない）。
+# 上流のパッケージ本体は setup の extra_install で --no-deps で入れる。
+--find-links https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.1/
+torch==2.10.0
+torchaudio==2.10.0
+torchvision==0.25.0
+numpy>=1.26,<3
+einops==0.8.2
+pillow>=10
+tqdm>=4.67
+safetensors==0.7.0
+transformers==4.57.3
+diffusers==0.37.1
+accelerate==1.12.0
+ftfy==6.3.1
+regex>=2024.1
+soundfile>=0.13,<1
+huggingface-hub>=0.34,<1
+# DAC VAE が audiotools の AudioSignal / BaseModel を使う。audiotools 本体の依存は
+# 学習・可視化向けが多く protobuf<3.20 を要るので --no-deps で入れ、読むものだけを足す。
+argbind
+julius
+pyloudnorm
+scipy
+flatten-dict
+rich
+ffmpy
+markdown2
+randomname

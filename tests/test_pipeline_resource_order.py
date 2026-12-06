@@ -236,4 +236,4 @@ def test_only_speech_engines_are_kept_loaded():
     """音楽と効果音は 1 回が数分かかる上に大きい。抱えたままにする利点が無い。"""
     from sonicforge.workers import _WARM_ENGINES
 
-    assert _WARM_ENGINES == {"tts.qwen3", "tts.gpt-sovits", "asr.whisper"}
+    assert _WARM_ENGINES == {"tts.qwen3", "tts.gpt-sovits", "asr.whisper", "tts.irodori"}

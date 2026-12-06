@@ -190,6 +190,8 @@ def handle(payload: dict) -> None:
         import torch
         from irodori_tts.inference_runtime import SamplingRequest
 
+        if device != "cpu":
+            torch.cuda.reset_peak_memory_stats()  # 常駐する worker でも 1 件ごとの山を測る
         result = runtime.synthesize(
             SamplingRequest(
                 text=text,
@@ -202,7 +204,7 @@ def handle(payload: dict) -> None:
             log_fn=None,
         )
         peak_vram = (
-            int(torch.cuda.max_memory_allocated()) if torch.cuda.is_available() else None
+            int(torch.cuda.max_memory_allocated()) if device != "cpu" else None
         )
     audio = result.audio.detach().float().cpu()
     if audio.ndim == 2:

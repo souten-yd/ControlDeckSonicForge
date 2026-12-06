@@ -66,6 +66,20 @@ QUANT_INCLUDE = ["decoder*"]
 QUANT_EXCLUDE = ["*tokenizer*", "*detokenizer*"]
 
 
+def _tuning_overrides() -> dict:
+    """段数・CFG の上書き。turbo 以外の DiT（sft / base）を測るためのもので、運用の既定は変えない。
+
+    turbo は 8 段に蒸留されていて CFG を使わない。sft / base は 32〜100 段と CFG が要る
+    （ACE-Step の GenerationParams の説明）。
+    """
+    values: dict = {}
+    if os.environ.get("SONICFORGE_ACESTEP_STEPS"):
+        values["inference_steps"] = max(1, int(os.environ["SONICFORGE_ACESTEP_STEPS"]))
+    if os.environ.get("SONICFORGE_ACESTEP_GUIDANCE"):
+        values["guidance_scale"] = float(os.environ["SONICFORGE_ACESTEP_GUIDANCE"])
+    return values
+
+
 class QuantoMissingError(RuntimeError):
     pass
 
@@ -419,6 +433,7 @@ def handle(payload: dict) -> None:
         duration=float(inp.get("duration_sec") or 30),
         seed=request.get("seed") if request.get("seed") is not None else -1,
         shift=3.0,
+        **_tuning_overrides(),
     )
     config = GenerationConfig(batch_size=1, audio_format="wav")
     _emit({"type": "progress", "progress": 0.45, "message": "Generating music"})

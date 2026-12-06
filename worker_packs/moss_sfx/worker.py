@@ -150,6 +150,8 @@ def handle(payload: dict) -> None:
         import soundfile as sf
         import torch
 
+        if device != "cpu":
+            torch.cuda.reset_peak_memory_stats()  # 常駐する worker でも 1 件ごとの山を測る
         audio = pipe(
             prompt=prompt,
             seconds=duration,
@@ -160,7 +162,7 @@ def handle(payload: dict) -> None:
             progress_bar_cmd=progress_bar,
         )
         peak_vram = (
-            int(torch.cuda.max_memory_allocated()) if torch.cuda.is_available() else None
+            int(torch.cuda.max_memory_allocated()) if device != "cpu" else None
         )
     wav = audio.detach().float().cpu().numpy()
     if wav.ndim == 3:

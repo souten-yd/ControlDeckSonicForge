@@ -22,6 +22,21 @@ SILENCE_RATIO = 0.01          # 尖頭の 1%（約 -40 dB）を下回れば無�
 SILENCE_WINDOW_SEC = 0.01     # 判定の窓
 SILENCE_KEEP_SEC = 0.05       # 減衰を切らないよう、無音の手前を少し残す
 MIN_KEPT_SEC = 0.05           # 全部無音に見えても、これだけは残す
+# 書き出す前の山の上限（-1 dBFS）。モデルの出力は ±1 を超えることがあり、そのまま
+# 16bit で書くと超えた分が切れて歪む（実測 2026-12-07: 重い効果音 10 本のうち 4 本で
+# 標本が満値に張り付いた。base_destroy は 575 標本）。超えたときだけ全体を下げる。
+PEAK_CEILING = 10 ** (-1 / 20)
+
+
+def _limit_peak(audio):
+    """山が PEAK_CEILING を超えていれば全体を下げる。下げた dB を返す（超えなければ 0）。"""
+    import numpy as np
+
+    peak = float(np.abs(audio).max()) if getattr(audio, "size", 0) else 0.0
+    if peak <= PEAK_CEILING:
+        return audio, 0.0
+    gain = PEAK_CEILING / peak
+    return (audio * gain).astype("float32"), round(float(20 * np.log10(gain)), 2)
 
 
 def _trim_trailing_silence(audio, sample_rate: int):
@@ -141,6 +156,7 @@ def handle(payload: dict) -> None:
         or 44100
     )
     audio, trimmed_sec = _trim_trailing_silence(audio, sample_rate)
+    audio, gain_db = _limit_peak(audio)
     out = work / "output.wav"
     sf.write(out, audio, sample_rate)
     normalization = inp.get("_internal_prompt_normalization")
@@ -149,6 +165,7 @@ def handle(payload: dict) -> None:
         # 後ろの無音を落としたので、頼んだ長さとは違う。実際の長さを返す。
         "duration_sec": round(len(audio) / sample_rate, 3),
         "trimmed_tail_sec": round(trimmed_sec, 3),
+        "peak_gain_db": gain_db,
         "device": device,
         "sample_rate": sample_rate,
         "filename": "sfx.wav",

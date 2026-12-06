@@ -208,3 +208,14 @@ def test_moss_lowers_only_overs():
     loud = np.array([1.3, -0.2], dtype="float32")
     lowered, gain = worker.limit_peak(loud)
     assert gain < 0 and abs(float(np.abs(lowered).max()) - worker.PEAK_CEILING) < 1e-6
+
+
+def test_stable_audio_lowers_only_overs():
+    """既定の効果音でも満値に張り付いて歪んでいた（2026-12-07 の測定）。"""
+    np = pytest.importorskip("numpy")
+    worker = _load("stable_worker_peak", "worker_packs/stable_audio3/worker.py")
+    loud = np.array([[1.2, -1.1], [0.1, 0.0]], dtype="float32")
+    lowered, gain = worker._limit_peak(loud)
+    assert gain < 0 and abs(float(np.abs(lowered).max()) - worker.PEAK_CEILING) < 1e-6
+    quiet = np.array([[0.5, -0.5]], dtype="float32")
+    assert worker._limit_peak(quiet)[1] == 0.0

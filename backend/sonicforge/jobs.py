@@ -45,10 +45,13 @@ FAILURE_MESSAGE_CHARS = 4000
 
 MUSIC_MINIMUM_VRAM_BYTES = 8 * 1024**3
 
-# 高品質の engine が GPU に要る量。実測の山に余裕を足した値（測り方は
-# docs/19-hq-audio-models.md）。
+# 高品質の engine が GPU に要る量（測り方は docs/19-hq-audio-models.md）。
+# Irodori はまだ GPU で測っていない仮の値。
 IRODORI_PEAK_BYTES = 4 * 1024**3
-MOSS_SFX_PEAK_BYTES = 10 * 1024**3
+# MOSS は 2026-12-07 の実測で、VAE の復号の途中に process 全体で 16.5 GB を
+# 握っていた（rocm-smi）。復号の畳み込みは MIOpen が最大 2.58 GB の作業域を
+# 求める。仮の 10 GiB では他の生成と並べて落ちるので、18 GiB で借りる。
+MOSS_SFX_PEAK_BYTES = 18 * 1024**3
 from .audio import inspect_wav
 from .config import Settings
 from . import voice_catalog

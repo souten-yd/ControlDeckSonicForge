@@ -285,7 +285,9 @@ def runtime_specs(
                 extra_install=(
                     "git+https://github.com/ace-step/ACE-Step-1.5@14c0211d5a0653b0f63e27686f4c3f151b4d8629",
                 ),
-                smoke_imports=("torch", "acestep"),
+                # optimum.quanto は小さい枠の道でだけ使う。整備の時点で import を確かめないと、
+                # GPU が空いている間は気づけず、混んだときに初めて落ちる。
+                smoke_imports=("torch", "acestep", "optimum.quanto"),
                 engine_models=(ACESTEP_DIT, ACESTEP_LM),
             )
         )

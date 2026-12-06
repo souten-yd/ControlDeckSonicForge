@@ -23,12 +23,14 @@ PROFILE_COMPONENTS = {
     "gpt-sovits": ["gpt-sovits"],
     "game-audio": ["game-audio"],
     "music": ["music"],
-    "full-studio": ["speech-essentials", "gpt-sovits", "game-audio", "music"],
+    "full-studio": ["speech-essentials", "gpt-sovits", "game-audio", "music", "speech-check"],
+    # 読み上げの後の検査（日本語 ASR とかなの照合）。CPU だけで動く。
+    "speech-check": ["speech-check"],
     # 高品質の追加の部品。どれも GPU（ROCm）で動かし、既定の道（Qwen3-TTS・
     # Stable Audio・ACE-Step）は変えない。選んだときだけ使う。
     "sfx-moss": ["sfx-moss"],
     "tts-irodori": ["tts-irodori"],
-    "hq-audio": ["sfx-moss", "tts-irodori"],
+    "hq-audio": ["sfx-moss", "tts-irodori", "speech-check"],
     "cpu-essentials": ["speech-essentials"],
     "custom": [],
 }
@@ -50,7 +52,12 @@ IRODORI_CODEC = "Aratako/Semantic-DACVAE-Japanese-32dim"
 # 取得する版を固定するモデル。固定しないと、上流が重みを差し替えた日から黙って
 # 別のモデルになる（音も読みも変わるのに、記録には同じ名前しか残らない）。
 # 版を上げるときはここを書き換え、聞き比べと試験を通してから出す。
+# 読み上げの検査の ASR。Haas-ja v1.0（Third Intelligence、Apache-2.0、元の版 660728d3）を
+# sherpa-onnx 向けに変換・量子化したもの（Apache-2.0。NOTICE に変換の記録）。ControlDeck の
+# 音声入力と同じ版。
+CHECK_ASR = "oboroge0/Haas-ja-v1.0-onnx-quantized"
 MODEL_REVISIONS = {
+    CHECK_ASR: "7f5ab0a4b1bf39db78afd6691eeecbc4f9d42e39",
     MOSS_SFX: "517659da401f2702565ddafda9379efc7ccfc6ab",
     IRODORI_TTS: "2b28324dc263ed5e6638b3cf3dd94c82ead07b4b",
     IRODORI_CODEC: "47376ee24834d7a05a48ebabfe3cde29b3c5e214",
@@ -58,6 +65,7 @@ MODEL_REVISIONS = {
 # 配布元が名乗るライセンス（Hugging Face のカードの license 欄）。整備の記録と
 # 生成物の出どころに残す。同意の手続きが要るものは required_terms で別に持つ。
 MODEL_LICENSES = {
+    CHECK_ASR: "apache-2.0",
     MOSS_SFX: "apache-2.0",
     IRODORI_TTS: "mit",
     IRODORI_CODEC: "mit",
@@ -326,6 +334,19 @@ def runtime_specs(
             )
         )
 
+    if "speech-check" in components:
+        specs.append(
+            RuntimeSpec(
+                "speech-check",
+                "speech-check-cpu",
+                settings.repo_root / "runtimes" / "speech-check-cpu" / "requirements.txt",
+                # runtime 約 0.4GB + ASR の重み 0.5GB。
+                1_200_000_000,
+                smoke_imports=("sherpa_onnx", "fugashi", "unidic_lite", "soundfile"),
+                prefetch_models=(CHECK_ASR,),
+            )
+        )
+
     if "sfx-moss" in components:
         specs.append(
             RuntimeSpec(
@@ -360,6 +381,7 @@ def runtime_specs(
 GPU_ONLY_COMPONENTS = frozenset({"sfx-moss", "tts-irodori"})
 STATUS_COMPONENTS = (
     "core", "speech-essentials", "gpt-sovits", "game-audio", "music", "sfx-moss", "tts-irodori",
+    "speech-check",
 )
 
 

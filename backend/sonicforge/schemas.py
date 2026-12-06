@@ -69,6 +69,12 @@ class TaskRequest(BaseModel):
             self.input.get("text", "")
         ).strip():
             raise ValueError("speech synthesis requires input.text")
+        if self.task == "speech.tts.synthesize":
+            # 読みの辞書と、読み上げの後の検査（docs/20-readings-and-speech-check.md）
+            from . import readings, speech_check
+
+            readings.resolve_ids(self.input.get("reading_dictionaries"))
+            speech_check.options(self.input)
         if self.task == "speech.asr.transcribe":
             grant = self.input.get("audio_grant") or self.input.get("grant_id")
             if grant is not None and (
@@ -255,6 +261,8 @@ INPUT_FIELDS: dict[str, frozenset[str]] = {
     "speech.tts.synthesize": frozenset({
         "text", "voice_id", "speaker", "style", "emotion", "reference_text",
         "reference_grant", "upload_id",
+        # 読みの辞書と読み上げの後の検査（docs/20-readings-and-speech-check.md）
+        "reading_dictionaries", "speech_check",
     }),
     "speech.asr.transcribe": frozenset({
         "audio_grant", "grant_id", "upload_id", "asset_id",

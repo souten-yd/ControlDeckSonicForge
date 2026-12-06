@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from . import audio_loop
+from . import audio_loop, readings, speech_check
 
 # 音楽が「枠を絞ってでも動く」ときに要る VRAM。
 #
@@ -1105,6 +1105,76 @@ class JobManager:
             "partial": failed > 0,
         }
 
+    def _apply_readings(self, request: dict) -> tuple[dict, list[dict]]:
+        """読みの辞書を読み上げる文にかける。元の文は `_internal_original_text` に残す。"""
+        inp = dict(request.get("input") or {})
+        ids = readings.resolve_ids(inp.get("reading_dictionaries"))
+        text = str(inp.get("text") or "")
+        spoken, hits = readings.apply(self.settings.data_dir, text, ids)
+        if spoken != text:
+            inp["_internal_original_text"] = text
+            inp["text"] = spoken
+        return {**request, "input": inp}, hits
+
+    async def _check_speech(
+        self,
+        request: dict,
+        result: WorkerResult,
+        work_dir: Path,
+        progress,
+        execution: "HostedExecution | None",
+    ) -> WorkerResult:
+        """読み上げた音を書き起こして台本と比べ、混入・暴走・読み落としは作り直す。"""
+        inp = request.get("input") or {}
+        opts = speech_check.options(inp)
+        spoken = str(inp.get("text") or "")
+        if opts["mode"] == "off" or not speech_check.applies_to(spoken):
+            return result
+        if speech_check.runtime_python(self.settings) is None:
+            result.payload["speech_check"] = {"verdict": "unavailable", "reason": "speech-check is not installed"}
+            return result
+        attempts: list[dict] = []
+        best: tuple[WorkerResult, dict] | None = None
+        current = result
+        retry = 0
+        while True:
+            await progress(0.9, "Checking the reading")
+            try:
+                checked = await speech_check.check(
+                    self.settings, Path(str(current.output_path)), spoken
+                )
+            except speech_check.CheckUnavailable as exc:
+                target = best[0] if best else current
+                target.payload["speech_check"] = {
+                    "verdict": "unavailable", "reason": str(exc)[:300], "attempts": attempts,
+                }
+                return target
+            attempts.append({
+                "seed": current.payload.get("seed", request.get("seed") if retry == 0 else None),
+                "verdict": checked.get("verdict"),
+                "similarity": checked.get("similarity"),
+                "length_ratio": checked.get("length_ratio"),
+                "asr_text": checked.get("asr_text"),
+            })
+            if best is None or speech_check.score(checked) > speech_check.score(best[1]):
+                best = (current, checked)
+            if checked.get("verdict") not in speech_check.RETRY_VERDICTS or retry >= opts["max_retries"]:
+                break
+            retry += 1
+            seed = int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF
+            attempts[-1]["retried_with_seed"] = seed
+            await progress(0.5, f"Regenerating ({checked.get('verdict')})")
+            current = await execute(
+                self.settings,
+                self._with_vram_budget({**request, "seed": seed}, execution),
+                work_dir / f"retry-{retry}",
+                progress,
+            )
+            current.payload.setdefault("seed", seed)
+        chosen, checked = best
+        chosen.payload["speech_check"] = speech_check.summary(checked, attempts)
+        return chosen
+
     async def _run(self, job_id: str) -> None:
         await self._set(job_id, state="running", progress=0.01)
         with self.session_factory() as session:
@@ -1155,6 +1225,10 @@ class JobManager:
                 )
                 return
 
+            tts = request.get("task") == "speech.tts.synthesize"
+            readings_hits: list[dict] = []
+            if tts:
+                request, readings_hits = self._apply_readings(request)
             async with self.serialized(job_id):
                 result = await execute(
                     self.settings,
@@ -1162,6 +1236,15 @@ class JobManager:
                     work_dir,
                     progress,
                 )
+                if tts and result.output_path:
+                    # 作り直しも同じ順番・同じ GPU の貸し出しのうちで行う。
+                    result = await self._check_speech(
+                        request, result, work_dir, progress, execution
+                    )
+            if tts:
+                result.payload["readings_applied"] = readings_hits
+                if readings_hits:
+                    result.payload["spoken_text"] = request["input"]["text"]
             output_asset = None
             output_commit = None
             if result.output_path:

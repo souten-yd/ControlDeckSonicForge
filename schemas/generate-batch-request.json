@@ -87,6 +87,45 @@
                 "type": "string",
                 "maxLength": 300,
                 "description": "speech.tts.synthesize: 言い方の指定。\n\npreset の声は自然文で書ける（例: 強い怒りをこめて / 囁くように）。\n\ndesign と clone の声は、作るときに用意した感情別の見本から選ぶ形になる。sonic.voice.list の emotion_choices にその声が持っている名前が載っている（neutral / joy / anger / sorrow）。近い言い方を書けば寄せるが、当たらなければ平静で読む。\n\n**台詞の書き方も感情に揃える。** 実測で、怒った見本に怒った台詞を渡したものが最も自然で、怒った見本に中立の台詞、中立の見本に怒った台詞と食い違わせると抑揚が崩れた。感情を出すなら emotion と台詞の両方を揃える。"
+              },
+              "reading_dictionaries": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+                },
+                "maxItems": 8,
+                "description": "speech.tts.synthesize: 読みの変換辞書（表記→読み）の id。共通の辞書 common はいつもかかり、ここに書いた辞書が後から重なる（同じ表記は後の辞書が勝つ）。長い表記から先に置き換える。[\"none\"] で辞書をかけない。辞書の中身は SonicForge の画面か /addon/v1/readings で管理する。"
+              },
+              "speech_check": {
+                "description": "speech.tts.synthesize: 読み上げの後の検査。日本語の文を日本語 ASR で書き起こし、読み（かな）で台本と比べる。既定 auto: 声の見本の文の混入・同じ語の繰り返しの暴走（長さの比 > 1.3）、読み落とし（< 0.7）、崩れ（近さ < 0.6）は seed を変えて作り直す（max_retries、既定 2・最大 5）。読み違いの語は結果の speech_check.dictionary_candidates に辞書の候補として返る。off で検査しない、report で検査だけ（作り直さない）。結果の speech_check に verdict・similarity・length_ratio・asr_text・attempts が載る。",
+                "oneOf": [
+                  {
+                    "enum": [
+                      "auto",
+                      "off",
+                      "report"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "mode": {
+                        "enum": [
+                          "auto",
+                          "off",
+                          "report"
+                        ]
+                      },
+                      "max_retries": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 5
+                      }
+                    }
+                  }
+                ]
               }
             },
             "additionalProperties": false

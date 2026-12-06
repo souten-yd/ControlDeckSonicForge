@@ -1,0 +1,11 @@
+# 読み上げた音の検査（日本語 ASR とかなの照合）。CPU だけで動く。
+# ASR: Haas-ja v1.0 の ONNX 量子化版を sherpa-onnx で（ControlDeck の音声入力と同じ版）。
+sherpa-onnx==2.0.1
+sherpa-onnx-core==2.0.1
+numpy>=2.0,<3
+soundfile==0.13.1
+# かな: fugashi（MIT）と unidic-lite（UniDic 2.1.2、BSD-3-Clause を選ぶ）。
+# pykakasi は GPL なので使わない。pyopenjtalk は辞書を実行時に取りに行くので使わない。
+fugashi==1.5.2
+unidic-lite==1.0.8
+huggingface-hub>=0.34,<1

@@ -135,7 +135,8 @@ def test_execute_many_reads_one_result_per_line(env, monkeypatch, tmp_path):
         "    print(json.dumps({'type': 'result', 'index': i, 'output_path': str(out), 'payload': {'text': item['request']['input']['text']}}), flush=True)\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(workers, "route", lambda *_args: ("tts.qwen3", Path(sys.executable), script))
+    # 常駐しない engine の名で走らせる（常駐の表に閉じた event loop の process を残さない）
+    monkeypatch.setattr(workers, "route", lambda *_args: ("test.batch", Path(sys.executable), script))
     items = [(_request(text), tmp_path / f"w{i}") for i, text in enumerate(["一", "二"])]
     results = asyncio.run(workers.execute_many(load_settings(), items, _progress))
     assert [r.payload["text"] for r in results] == ["一", "二"]

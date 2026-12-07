@@ -1152,10 +1152,16 @@ class JobManager:
         while True:
             await progress(0.9, "Checking the reading")
             try:
+                source = Path(str(current.output_path))
                 checked = await speech_check.check(
-                    self.settings, Path(str(current.output_path)), spoken,
+                    self.settings, source, spoken,
                     speech_check.reference_texts(request),
+                    trim_to=source.with_name(f"{source.stem}.trimmed{source.suffix}"),
                 )
+                if checked.get("trimmed_path") and Path(checked["trimmed_path"]).is_file():
+                    # 頭に混ざった声の見本の文を切った音に差し替える（作り直すより確か）
+                    current.output_path = Path(checked["trimmed_path"])
+                    current.payload["trimmed_head_sec"] = checked.get("trimmed_head_sec")
             except speech_check.CheckUnavailable as exc:
                 target = best[0] if best else current
                 target.payload["speech_check"] = {
@@ -1170,6 +1176,7 @@ class JobManager:
                 "asr_text": checked.get("asr_text"),
                 "duration_sec": checked.get("duration_sec"),
                 "runaway": bool(checked.get("runaway")),
+                "trimmed_head_sec": checked.get("trimmed_head_sec"),
             })
             if best is None or speech_check.score(checked) > speech_check.score(best[1]):
                 best = (current, checked)

@@ -239,6 +239,19 @@ def leaked_head(expected: str, heard: str, references: list[str]) -> str | None:
     return head if len(head) >= EXTRA_HEAD_KANA else None
 
 
+def write_trimmed(source: str, target: str, cut_sec: float) -> None:
+    """元の音（元の標本化周波数・チャンネル）を cut_sec から書き出す。頭は 10ms で立ち上げる。"""
+    import numpy as np
+    import soundfile as sf
+
+    data, rate = sf.read(source, dtype="float32", always_2d=True)
+    data = data[int(cut_sec * rate):].copy()
+    fade = min(len(data), int(TRIM_FADE_SEC * rate))
+    if fade:
+        data[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)[:, None]
+    sf.write(target, data, rate, subtype=sf.info(source).subtype)
+
+
 def read_mono(audio: str):
     import numpy as np
     import soundfile as sf
@@ -247,7 +260,8 @@ def read_mono(audio: str):
     return np.ascontiguousarray(data.mean(axis=1)), int(rate)
 
 
-def transcribe(mono, rate: int, threads: int) -> str:
+def transcribe(mono, rate: int, threads: int, tokens: list | None = None) -> str:
+    """書き起こす。tokens を渡すと (token, 始まりの秒) を詰める（頭の混入を切るため）。"""
     recognizer = _recognizer(_model_dir(), threads)
     step = int(CHUNK_SEC * rate)
     texts = []
@@ -259,7 +273,47 @@ def transcribe(mono, rate: int, threads: int) -> str:
         stream.accept_waveform(rate, piece)  # sherpa-onnx が 16 kHz へ直す
         recognizer.decode_stream(stream)
         texts.append(stream.result.text)
+        if tokens is not None:
+            offset = start / rate
+            tokens.extend(
+                (token, offset + float(stamp))
+                for token, stamp in zip(stream.result.tokens, stream.result.timestamps)
+            )
     return "".join(texts)
+
+
+TRIM_WINDOW_SEC = 0.02
+TRIM_FADE_SEC = 0.01
+
+
+def find_leak_cut(mono, rate: int, tokens: list, leak: str) -> dict | None:
+    """頭に混ざった見本の文を切る。
+
+    書き起こしの区切りで見本の文の終わりを見つけ、その後の一番静かな 20ms で切る
+    （ChaosHead の tools/demo/audio_export.py と同じ考え。焼き付いた声は seed を替えても
+    混入が消えないので、作り直すより切る方が確か）。
+    """
+    import numpy as np
+    import soundfile as sf
+
+    text = ""
+    for index, (token, _stamp) in enumerate(tokens):
+        text += token
+        if len(kana_of(text)) >= len(leak):
+            break
+    else:
+        return None
+    if index + 1 >= len(tokens):
+        return None
+    start = int(tokens[index][1] * rate)
+    end = int(tokens[index + 1][1] * rate)
+    window = max(1, int(TRIM_WINDOW_SEC * rate))
+    best, best_energy = end, None
+    for position in range(start, max(start + 1, end - window), max(1, window // 4)):
+        energy = float(np.mean(np.square(mono[position:position + window])))
+        if best_energy is None or energy < best_energy:
+            best, best_energy = position, energy
+    return {"cut_sample": best, "cut_sec": round(best / rate, 3)}
 
 
 def runaway_limit_sec(expected_kana: str) -> float:
@@ -280,14 +334,29 @@ def handle(payload: dict) -> None:
             "similarity": 0.0, "mismatches": [], "asr_text": "",
         })
     else:
+        tokens: list = []
         with redirect_stdout(sys.stderr):
-            text = transcribe(mono, rate, int(payload.get("threads") or 4))
+            text = transcribe(mono, rate, int(payload.get("threads") or 4), tokens)
         result = compare(expected_text, text)
         result["asr_text"] = text
         leak = leaked_head(result["expected_kana"], result["heard_kana"], list(payload.get("references") or []))
         if leak:
             result["verdict"] = "contaminated"
             result["leaked_head"] = leak
+            cut = find_leak_cut(mono, rate, tokens, leak) if payload.get("trim_to") else None
+            if cut:
+                write_trimmed(str(payload["audio"]), str(payload["trim_to"]), cut["cut_sec"])
+                # 切った音を書き起こし直して確かめる（token の継ぎ合わせは字が壊れることがある）
+                trimmed_mono, trimmed_rate = read_mono(str(payload["trim_to"]))
+                with redirect_stdout(sys.stderr):
+                    rest = transcribe(trimmed_mono, trimmed_rate, int(payload.get("threads") or 4))
+                trimmed = compare(expected_text, rest)
+                if leaked_head(trimmed["expected_kana"], trimmed["heard_kana"], list(payload.get("references") or [])) is None:
+                    trimmed.update({
+                        "asr_text": rest, "trimmed_path": str(payload["trim_to"]),
+                        "trimmed_head_sec": cut["cut_sec"], "leaked_head": leak,
+                    })
+                    result = trimmed
     result["duration_sec"] = round(duration, 2)
     result["asr_sec"] = round(time.monotonic() - started, 2)
     _emit({"type": "result", "payload": result})

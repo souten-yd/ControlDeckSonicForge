@@ -118,7 +118,7 @@ def test_contaminated_speech_is_regenerated_and_the_best_kept(env, monkeypatch, 
     ])
     checked: list[str] = []
 
-    async def fake_check(_settings, audio, expected, references=None):
+    async def fake_check(_settings, audio, expected, references=None, trim_to=None):
         checked.append(audio.name)
         return dict(next(verdicts))
 
@@ -152,7 +152,7 @@ def test_retries_stop_at_the_limit(env, monkeypatch, tmp_path):
     ensure_directories(settings)
     manager = _manager(settings)
 
-    async def always_bad(_settings, audio, expected, references=None):
+    async def always_bad(_settings, audio, expected, references=None, trim_to=None):
         return {"verdict": "truncated", "similarity": 0.4, "length_ratio": 0.3}
 
     count = {"n": 0}
@@ -278,3 +278,32 @@ def test_qwen_generation_is_capped_by_text_length():
     assert worker.max_new_tokens_for("あ" * 60) == 60 * 12
     source = (ROOT / "worker_packs/qwen_tts/worker.py").read_text(encoding="utf-8")
     assert source.count("max_new_tokens_for(text)") == 2  # 声の複製と既定の声の両方
+
+
+def test_leaked_head_is_trimmed_instead_of_regenerated(env, monkeypatch, tmp_path):
+    """焼き付いた声は seed を替えても見本の文が混ざる（2026-12-07: 作り直し 2 回で 28 行中 4 行が残った）。
+    検査が頭を切った音を返したら、それに差し替えて作り直さない。"""
+    settings = load_settings()
+    ensure_directories(settings)
+    manager = _manager(settings)
+
+    async def trims(_settings, audio, expected, references=None, trim_to=None):
+        assert references == ["見本の文"]
+        trim_to.write_bytes(b"RIFF")
+        return {"verdict": "ok", "similarity": 0.98, "length_ratio": 1.0, "asr_text": "行くぞ",
+                "trimmed_path": str(trim_to), "trimmed_head_sec": 1.65, "leaked_head": "みほんのぶん"}
+
+    async def must_not_regenerate(*_args):
+        raise AssertionError("regenerated")
+
+    async def progress(*_args):
+        return None
+
+    monkeypatch.setattr(speech_check, "runtime_python", lambda _s: Path("/bin/sh"))
+    monkeypatch.setattr(speech_check, "check", trims)
+    monkeypatch.setattr("sonicforge.jobs.execute", must_not_regenerate)
+    request = {"task": "speech.tts.synthesize", "input": {
+        "text": "行くぞ", "_internal_voice": {"recipe": {"anchor_text": "見本の文"}}}}
+    chosen = asyncio.run(manager._check_speech(request, _result(tmp_path / "output.wav", 1), tmp_path, progress, None))
+    assert chosen.output_path.name == "output.trimmed.wav"
+    assert chosen.payload["speech_check"]["trimmed_head_sec"] == 1.65

@@ -82,7 +82,10 @@ def reference_texts(request: dict[str, Any]) -> list[str]:
     return seen[:6]
 
 
-async def check(settings: Settings, audio: Path, expected: str, references: list[str] | None = None) -> dict[str, Any]:
+async def check(
+    settings: Settings, audio: Path, expected: str, references: list[str] | None = None,
+    trim_to: Path | None = None,
+) -> dict[str, Any]:
     python = runtime_python(settings)
     if python is None:
         raise CheckUnavailable("speech-check is not installed")
@@ -97,7 +100,8 @@ async def check(settings: Settings, audio: Path, expected: str, references: list
         "CUDA_VISIBLE_DEVICES": "",
         "OMP_NUM_THREADS": str(THREADS),
     }
-    payload = {"audio": str(audio), "expected": expected, "threads": THREADS, "references": references or []}
+    payload = {"audio": str(audio), "expected": expected, "threads": THREADS, "references": references or [],
+               "trim_to": str(trim_to) if trim_to else None}
     async with _gate:
         proc = await asyncio.create_subprocess_exec(
             str(python), str(script),
@@ -150,6 +154,8 @@ def summary(result: dict[str, Any], attempts: list[dict[str, Any]]) -> dict[str,
         "asr_sec": result.get("asr_sec"),
         "duration_sec": result.get("duration_sec"),
         "runaway": bool(result.get("runaway")),
+        "trimmed_head_sec": result.get("trimmed_head_sec"),
+        "leaked_head": result.get("leaked_head"),
         "attempts": attempts,
         "dictionary_candidates": [
             {"term": item["term"], "reading": item["expected"], "heard": item.get("heard", "")}

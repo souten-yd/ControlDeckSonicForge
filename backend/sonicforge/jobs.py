@@ -175,6 +175,14 @@ class HostedExecution:
         return min(1.0, self.progress_offset + self.progress_span * max(0.0, min(1.0, progress)))
 
 
+def _vary_punctuation(text: str) -> str:
+    """作り直しの 2 回目から、読みを変えずに句読点だけ少し変える（間の取り方が変わる）。"""
+    varied = text.replace("……", "、").replace("…", "、").replace("――", "、")
+    if varied == text:
+        varied = text.replace("、", "。", 1) if "、" in text else text.rstrip("。") + "。"
+    return varied
+
+
 class JobManager:
     def __init__(
         self,
@@ -1168,9 +1176,15 @@ class JobManager:
             seed = int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF
             attempts[-1]["retried_with_seed"] = seed
             await progress(0.5, f"Regenerating ({checked.get('verdict')})")
+            # seed は要求の seed（Irodori・GPT-SoVITS が読む）と、声に固定された seed を
+            # 上書きする内部の項目（Qwen3-TTS の声の複製が読む）の両方で替える。
+            # 2 回目からは句読点も少し変える（同じ seed の癖から外すため）。
+            retry_input = {**(request.get("input") or {}), "_internal_retry_seed": seed}
+            if retry >= 2:
+                retry_input["text"] = _vary_punctuation(str(retry_input.get("text") or ""))
             current = await execute(
                 self.settings,
-                self._with_vram_budget({**request, "seed": seed}, execution),
+                self._with_vram_budget({**request, "seed": seed, "input": retry_input}, execution),
                 work_dir / f"retry-{retry}",
                 progress,
             )

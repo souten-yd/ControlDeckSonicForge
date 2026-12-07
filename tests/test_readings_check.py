@@ -125,6 +125,9 @@ def test_contaminated_speech_is_regenerated_and_the_best_kept(env, monkeypatch, 
     executed: list[int] = []
 
     async def fake_execute(_settings, request, work_dir, _progress):
+        # Qwen3 の声の複製は声に固定した seed を使うので、内部の項目でも替える
+        # （替えないと同じバイト列が返る。2026-12-07 デモ班の実測）。
+        assert request["input"]["_internal_retry_seed"] == request["seed"]
         executed.append(request["seed"])
         return _result(work_dir / "output.wav", request["seed"])
 
@@ -231,3 +234,11 @@ def test_dropped_words_are_not_dictionary_candidates():
     # 終わりの「ゆっくり休んでください」が抜けた（2026-12-07 の実測）。読み落としで、辞書の候補ではない。
     dropped = worker.compare("これで先へ進めます。ゆっくり休んでください。", "これで先へ進めます")
     assert dropped["mismatches"] == []
+
+
+def test_later_retries_vary_punctuation_only():
+    from sonicforge.jobs import _vary_punctuation
+
+    assert _vary_punctuation("待って……行くぞ") == "待って、行くぞ"
+    assert _vary_punctuation("はい、行くぞ") == "はい。行くぞ"
+    assert _vary_punctuation("行くぞ") == "行くぞ。"

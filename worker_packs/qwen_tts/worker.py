@@ -203,7 +203,11 @@ def handle(payload: dict) -> None:
             )
         # 声を作ったときの seed を台詞にも置く。同じ声・同じ台詞なら同じ音が
         # 返るので、作り直しても素材が入れ替わらない。
-        _seed_everything(recipe.get("seed"))
+        # ただし検査に落ちて作り直すとき（`_internal_retry_seed`）は seed を替える。
+        # 替えないと同じバイト列が返り、作り直しが意味を持たない（実測 2026-12-07:
+        # 本番の Qwen3-TTS は同じ文・同じ声から毎回まったく同じ音を返した）。
+        retry_seed = inp.get("_internal_retry_seed")
+        _seed_everything(retry_seed if retry_seed is not None else recipe.get("seed"))
         wavs, sr = tts.generate_voice_clone(**kwargs)
         mode = "clone"
         speaker = voice.get("name")
@@ -306,6 +310,8 @@ def handle(payload: dict) -> None:
         )
         tts = _model(model_id)
         _emit({"type": "progress", "progress": 0.55, "message": "Synthesizing"})
+        if inp.get("_internal_retry_seed") is not None:
+            _seed_everything(inp["_internal_retry_seed"])
         wavs, sr = tts.generate_custom_voice(
             text=text,
             language=language,

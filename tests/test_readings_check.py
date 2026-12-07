@@ -264,3 +264,17 @@ def test_reference_texts_come_from_the_voice():
     request = {"input": {"_internal_voice": {"recipe": {
         "anchor_text": "見本", "references": {"joy": {"text": "やった"}, "neutral": {"text": "見本"}}}}}}
     assert speech_check.reference_texts(request) == ["見本", "やった"]
+
+
+def test_qwen_generation_is_capped_by_text_length():
+    """止まらない読み上げを上流の既定（8192 token・約 680 秒）まで喋らせない。
+
+    根拠: 2026-12-07 の実測で 24 字の台詞が 423 秒・23 字が 655 秒になり、1 行 800〜1100 秒かかった。
+    """
+    spec = importlib.util.spec_from_file_location("qwen_worker", ROOT / "worker_packs/qwen_tts/worker.py")
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    assert worker.max_new_tokens_for("読め。") == 15 * 12
+    assert worker.max_new_tokens_for("あ" * 60) == 60 * 12
+    source = (ROOT / "worker_packs/qwen_tts/worker.py").read_text(encoding="utf-8")
+    assert source.count("max_new_tokens_for(text)") == 2  # 声の複製と既定の声の両方

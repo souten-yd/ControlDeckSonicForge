@@ -277,7 +277,7 @@ def test_qwen_generation_is_capped_by_text_length():
     assert worker.max_new_tokens_for("読め。") == 15 * 12
     assert worker.max_new_tokens_for("あ" * 60) == 60 * 12
     source = (ROOT / "worker_packs/qwen_tts/worker.py").read_text(encoding="utf-8")
-    assert source.count("max_new_tokens_for(text)") == 2  # 声の複製と既定の声の両方
+    assert source.count("max_new_tokens_for(text)") >= 3  # 声の複製・既定の声・束ねた生成
 
 
 def test_leaked_head_is_trimmed_instead_of_regenerated(env, monkeypatch, tmp_path):

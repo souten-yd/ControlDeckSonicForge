@@ -502,15 +502,46 @@ async def execute(
     work_dir: Path,
     progress: ProgressCallback,
 ) -> WorkerResult:
+    return (await _exchange(settings, request, [(request, work_dir)], progress))[0]
+
+
+async def execute_many(
+    settings: Settings,
+    items: list[tuple[dict, Path]],
+    progress: ProgressCallback,
+) -> list[WorkerResult]:
+    """同じ engine の要求を 1 回で worker へ渡し、行ごとの結果を順に受け取る。
+
+    worker が束ねて作れる（Qwen3-TTS の同じ声の複製）ときは 1 回の生成で作り、
+    束ねられなければ worker の中で 1 本ずつ作る。どちらでも結果は要求の順に返る。
+    """
+    return await _exchange(settings, items[0][0], items, progress)
+
+
+async def _exchange(
+    settings: Settings,
+    request: dict,
+    items: list[tuple[dict, Path]],
+    progress: ProgressCallback,
+) -> list[WorkerResult]:
     engine_id, python, script = route(
         settings,
         request["task"],
         request.get("content_language", "auto"),
         request.get("routing", {}).get("engine"),
     )
-    work_dir.mkdir(parents=True, exist_ok=True)
-    work_root = work_dir.resolve()
-    payload = {"request": request, "work_dir": str(work_root)}
+    work_roots = []
+    for _item_request, item_dir in items:
+        item_dir.mkdir(parents=True, exist_ok=True)
+        work_roots.append(item_dir.resolve())
+    if len(items) == 1:
+        payload: dict = {"request": request, "work_dir": str(work_roots[0])}
+    else:
+        payload = {"batch": [
+            {"request": item_request, "work_dir": str(root)}
+            for (item_request, _dir), root in zip(items, work_roots)
+        ]}
+    expected = len(items)
     if engine_id == "external":
         argv = [str(python)] + ([str(script)] if str(script) else [])
     else:
@@ -554,7 +585,7 @@ async def execute(
             # 使い捨ての engine は従来どおり stdin を閉じて EOF で終わらせる。
             proc.stdin.close()
             await proc.stdin.wait_closed()
-        final = None
+        finals: list[dict] = []
         while True:
             line = await proc.stdout.readline()
             if not line:
@@ -571,15 +602,15 @@ async def execute(
                     str(event.get("message", ""))[:300],
                 )
             elif event.get("type") == "result":
-                final = event
+                finals.append(event)
             elif event.get("type") == "error":
                 # 失敗した worker は状態が分からないので使い回さない。
                 _warm.pop(key, None)
                 raise WorkerError(str(event.get("message", "worker failed"))[:1000])
-            if keep and final is not None:
-                # 常駐は EOF を待たない。1 要求 1 結果で切り上げ、次の要求へ残す。
+            if keep and len(finals) >= expected:
+                # 常駐は EOF を待たない。要求の数だけ結果を受けたら切り上げ、次の要求へ残す。
                 break
-        if keep and final is not None:
+        if keep and len(finals) >= expected:
             stderr_task.cancel()
             await asyncio.gather(stderr_task, return_exceptions=True)
             code, stderr = 0, b""
@@ -588,7 +619,7 @@ async def execute(
             code = await proc.wait()
             stderr = await stderr_task
             _close_process_transport(proc)
-        if code != 0 or final is None:
+        if code != 0 or len(finals) < expected:
             raise WorkerError(_failure_message(code, stderr))
     except asyncio.CancelledError:
         _warm.pop(key, None)
@@ -612,6 +643,10 @@ async def execute(
             if key in _warm:
                 _warm_used_at[key] = time.monotonic()
 
+    return [_to_result(final, engine_id, root) for final, root in zip(finals, work_roots)]
+
+
+def _to_result(final: dict, engine_id: str, work_root: Path) -> WorkerResult:
     output = Path(final["output_path"]).resolve() if final.get("output_path") else None
     if output is not None:
         if not output.is_relative_to(work_root) or not output.is_file():

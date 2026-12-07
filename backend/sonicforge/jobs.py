@@ -65,6 +65,7 @@ from .workers import (
     WorkerError,
     WorkerResult,
     execute,
+    execute_many,
     route,
 )
 from . import tts_models
@@ -175,6 +176,28 @@ class HostedExecution:
         return min(1.0, self.progress_offset + self.progress_span * max(0.0, min(1.0, progress)))
 
 
+@dataclass
+class _PendingSpeech:
+    job_id: str
+    request: dict
+    work_dir: Path
+    future: asyncio.Future
+
+
+def tts_batch_max() -> int:
+    """同じ声の読み上げを 1 回の生成に束ねる最大の行数。1 は束ねない（既定）。
+
+    SonicForge は重い仕事を 1 本ずつ流すので、同時に頼んでも行/時間は増えない
+    （音の班の実測 2026-12-07: 1・2・3 本同時でどれも約 315 行/時）。上流の
+    Qwen3-TTS は文のリストを 1 回で作れるので、順番待ちの同じ声の行を束ねる。
+    行/時間と声の同一性・読みの誤りを測ってから既定を上げる。
+    """
+    try:
+        return max(1, min(16, int(os.environ.get("SONICFORGE_TTS_BATCH_MAX", "1"))))
+    except ValueError:
+        return 1
+
+
 def _vary_punctuation(text: str) -> str:
     """作り直しの 2 回目から、読みを変えずに句読点だけ少し変える（間の取り方が変わる）。"""
     varied = text.replace("……", "、").replace("…", "、").replace("――", "、")
@@ -203,6 +226,8 @@ class JobManager:
         self.process_lock = asyncio.Semaphore(1)
         # process_lock を待っている job。画面に「何番目か」を出すために持つ。
         self._local_queue: list[str] = []
+        # 束ねて作るのを待っている読み上げ（同じ声の複製）。鍵ごとに、来た順。
+        self._tts_pending: dict[tuple, list[_PendingSpeech]] = {}
 
     @asynccontextmanager
     async def serialized(self, job_id: str):
@@ -1117,6 +1142,76 @@ class JobManager:
             "partial": failed > 0,
         }
 
+    def _speech_batch_key(self, request: dict) -> tuple | None:
+        """束ねて作れる読み上げなら鍵を返す。Qwen3-TTS の声の複製だけ。"""
+        if tts_batch_max() < 2:
+            return None
+        routing = request.get("routing") or {}
+        if routing.get("engine") not in (None, "tts.qwen3"):
+            return None
+        inp = request.get("input") or {}
+        voice = inp.get("_internal_voice")
+        if not isinstance(voice, dict) or voice.get("source_type") != "clone":
+            return None
+        return (
+            voice.get("id"), inp.get("_internal_emotion_label"), request.get("content_language"),
+            routing.get("model"), request.get("output", {}).get("format") if isinstance(request.get("output"), dict) else None,
+        )
+
+    def _register_speech(self, job_id: str, request: dict, work_dir: Path) -> _PendingSpeech | None:
+        key = self._speech_batch_key(request)
+        if key is None:
+            return None
+        entry = _PendingSpeech(job_id, request, work_dir, asyncio.get_running_loop().create_future())
+        self._tts_pending.setdefault(key, []).append(entry)
+        return entry
+
+    def _unregister_speech(self, entry: _PendingSpeech) -> None:
+        for key, entries in list(self._tts_pending.items()):
+            if entry in entries:
+                entries.remove(entry)
+            if not entries:
+                self._tts_pending.pop(key, None)
+
+    async def _run_speech_batch(self, entry: _PendingSpeech, progress, execution) -> WorkerResult:
+        """順番が来た読み上げ。前の束で作られていればそれを使い、無ければ同じ声の待ちを束ねて作る。"""
+        if not entry.future.done():
+            key = self._speech_batch_key(entry.request)
+            waiting = [item for item in self._tts_pending.get(key, []) if not item.future.done() and item is not entry]
+            group = [entry, *waiting[: tts_batch_max() - 1]]
+            try:
+                if len(group) == 1:
+                    results = [await execute(
+                        self.settings, self._with_vram_budget(entry.request, execution), entry.work_dir, progress
+                    )]
+                else:
+                    await progress(0.3, f"Synthesizing {len(group)} lines of the same voice together")
+                    results = await execute_many(
+                        self.settings,
+                        [(self._with_vram_budget(item.request, execution), item.work_dir) for item in group],
+                        progress,
+                    )
+            except asyncio.CancelledError:
+                for item in group[1:]:
+                    if not item.future.done():
+                        item.future.set_result(None)
+                raise
+            except Exception:
+                # 束が落ちたら、束ねられていた行は各自の順番で 1 行ずつ作る。
+                for item in group[1:]:
+                    if not item.future.done():
+                        item.future.set_result(None)
+                raise
+            for item, result in zip(group, results):
+                if not item.future.done():
+                    item.future.set_result(result)
+        result = entry.future.result()
+        if result is None:
+            result = await execute(
+                self.settings, self._with_vram_budget(entry.request, execution), entry.work_dir, progress
+            )
+        return result
+
     def _apply_readings(self, request: dict) -> tuple[dict, list[dict]]:
         """読みの辞書を読み上げる文にかける。元の文は `_internal_original_text` に残す。"""
         inp = dict(request.get("input") or {})
@@ -1257,18 +1352,26 @@ class JobManager:
             readings_hits: list[dict] = []
             if tts:
                 request, readings_hits = self._apply_readings(request)
-            async with self.serialized(job_id):
-                result = await execute(
-                    self.settings,
-                    self._with_vram_budget(request, execution),
-                    work_dir,
-                    progress,
-                )
-                if tts and result.output_path:
-                    # 作り直しも同じ順番・同じ GPU の貸し出しのうちで行う。
-                    result = await self._check_speech(
-                        request, result, work_dir, progress, execution
-                    )
+            pending = self._register_speech(job_id, request, work_dir) if tts else None
+            try:
+                async with self.serialized(job_id):
+                    if pending is not None:
+                        result = await self._run_speech_batch(pending, progress, execution)
+                    else:
+                        result = await execute(
+                            self.settings,
+                            self._with_vram_budget(request, execution),
+                            work_dir,
+                            progress,
+                        )
+                    if tts and result.output_path:
+                        # 作り直しも同じ順番・同じ GPU の貸し出しのうちで行う。
+                        result = await self._check_speech(
+                            request, result, work_dir, progress, execution
+                        )
+            finally:
+                if pending is not None:
+                    self._unregister_speech(pending)
             if tts:
                 result.payload["readings_applied"] = readings_hits
                 if readings_hits:

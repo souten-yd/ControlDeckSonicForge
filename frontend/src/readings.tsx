@@ -166,7 +166,7 @@ interface Candidate { term: string; reading: string; heard?: string }
 interface Attempt { seed?: number; verdict?: string; similarity?: number }
 export interface SpeechCheck {
   verdict?: string; similarity?: number; length_ratio?: number; asr_text?: string; expected_kana?: string; heard_kana?: string; asr_sec?: number;
-  attempts?: Attempt[]; dictionary_candidates?: Candidate[]; reason?: string;
+  attempts?: Attempt[]; dictionary_candidates?: Candidate[]; reason?: string; trimmed_head_sec?: number | null; runaway?: boolean;
 }
 const VERDICT_TONE: Record<string, "ok" | "warn" | "danger" | undefined> = { ok: "ok", misread: "warn", contaminated: "warn", truncated: "warn", garbled: "danger" };
 const VERDICTS = ["ok", "misread", "contaminated", "truncated", "garbled", "unavailable"];
@@ -222,6 +222,7 @@ export function SpeechCheckView({ check }: { check: SpeechCheck | undefined | nu
         <Badge tone={VERDICT_TONE[verdict]}>{t(`check.verdict.${verdict}`)}</Badge>
         {verdict !== "unavailable" && percent !== null && <span className="fk-hint">{t("check.similarity", { n: percent })}</span>}
         {retries > 0 && <span className="fk-hint">{t("check.retries", { n: retries })}</span>}
+        {typeof check.trimmed_head_sec === "number" && <span className="fk-hint" data-check-trimmed>{t("check.trimmed", { n: check.trimmed_head_sec.toFixed(1) })}</span>}
       </Row>
       {verdict === "unavailable" && <p className="fk-hint">{t("check.unavailableHint")}</p>}
       {(check.asr_text || candidates.length > 0) && (

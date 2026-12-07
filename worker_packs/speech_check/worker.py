@@ -197,27 +197,99 @@ def _model_dir() -> Path:
     return Path(snapshot_download(repo_id=repo, revision=revision, local_files_only=True))
 
 
-def transcribe(audio: str, threads: int) -> str:
+# 1 回に書き起こす長さ。Haas-ja の encoder は長い音（実測 423 秒・655 秒）で
+# 「BroadcastIterator::Init」で落ちる。台詞は長くても数十秒なので、長い音は区切る。
+CHUNK_SEC = 30.0
+# 読む速さ（かな/秒）の下限。これより遅い長さは、読み上げが止まらなかった（暴走）とみなす。
+# 実測 2026-12-07: Qwen3-TTS の声の複製で 24 字の台詞が 423 秒・23 字が 655 秒になった。
+# 普通の台詞はおよそ 6〜9 かな/秒。間の長い演技でも 2 かな/秒を下回らない。
+RUNAWAY_KANA_PER_SEC = 2.0
+RUNAWAY_MIN_SEC = 20.0
+
+
+LEAK_MIN_KANA = 4
+EXTRA_HEAD_KANA = 10
+
+
+def leaked_head(expected: str, heard: str, references: list[str]) -> str | None:
+    """台詞の前に余計な音があり、それが声の見本の文なら、その部分を返す。
+
+    声の複製は見本の文の続きとして台詞を読むので、見本の終わりが台詞の頭に混ざる
+    （ChaosHead のデモ 37 行中 7 行）。長い台詞では長さの比に出ない（実測: 61 字の
+    台詞の頭に「ゆっくりやすんでください」が付いても比は 1.13）。
+    """
+    if not expected or not heard:
+        return None
+    probe = expected[:6]
+    position = heard.find(probe)
+    if position < 0:
+        matcher = difflib.SequenceMatcher(None, expected, heard, autojunk=False)
+        blocks = [block for block in matcher.get_matching_blocks() if block.size >= 3]
+        if not blocks or blocks[0].a > 3:
+            return None
+        position = blocks[0].b - blocks[0].a
+    head = heard[:max(0, position)]
+    if len(head) < LEAK_MIN_KANA:
+        return None
+    for reference in references:
+        kana = kana_of(reference)
+        if head in kana or kana.endswith(head[-LEAK_MIN_KANA:]):
+            return head
+    # 見本が分からなくても、台本に無い長い頭は混入とみなす
+    return head if len(head) >= EXTRA_HEAD_KANA else None
+
+
+def read_mono(audio: str):
     import numpy as np
     import soundfile as sf
 
     data, rate = sf.read(audio, dtype="float32", always_2d=True)
-    mono = np.ascontiguousarray(data.mean(axis=1))
+    return np.ascontiguousarray(data.mean(axis=1)), int(rate)
+
+
+def transcribe(mono, rate: int, threads: int) -> str:
     recognizer = _recognizer(_model_dir(), threads)
-    stream = recognizer.create_stream()
-    stream.accept_waveform(int(rate), mono)  # sherpa-onnx が 16 kHz へ直す
-    recognizer.decode_stream(stream)
-    return stream.result.text
+    step = int(CHUNK_SEC * rate)
+    texts = []
+    for start in range(0, max(1, len(mono)), step):
+        piece = mono[start:start + step]
+        if len(piece) < rate // 10:
+            continue
+        stream = recognizer.create_stream()
+        stream.accept_waveform(rate, piece)  # sherpa-onnx が 16 kHz へ直す
+        recognizer.decode_stream(stream)
+        texts.append(stream.result.text)
+    return "".join(texts)
+
+
+def runaway_limit_sec(expected_kana: str) -> float:
+    return max(RUNAWAY_MIN_SEC, len(expected_kana) / RUNAWAY_KANA_PER_SEC)
 
 
 def handle(payload: dict) -> None:
     started = time.monotonic()
-    with redirect_stdout(sys.stderr):
-        text = transcribe(str(payload["audio"]), int(payload.get("threads") or 4))
-    asr_sec = time.monotonic() - started
-    result = compare(str(payload.get("expected") or ""), text)
-    result["asr_text"] = text
-    result["asr_sec"] = round(asr_sec, 2)
+    expected_text = str(payload.get("expected") or "")
+    mono, rate = read_mono(str(payload["audio"]))
+    duration = len(mono) / max(1, rate)
+    limit = runaway_limit_sec(kana_of(expected_text))
+    if duration > limit:
+        # 止まらなかった読み上げ。書き起こすまでもない（長い音は書き起こしも重い）。
+        result = compare(expected_text, "")
+        result.update({
+            "verdict": "contaminated", "runaway": True, "length_ratio": round(duration / limit, 2),
+            "similarity": 0.0, "mismatches": [], "asr_text": "",
+        })
+    else:
+        with redirect_stdout(sys.stderr):
+            text = transcribe(mono, rate, int(payload.get("threads") or 4))
+        result = compare(expected_text, text)
+        result["asr_text"] = text
+        leak = leaked_head(result["expected_kana"], result["heard_kana"], list(payload.get("references") or []))
+        if leak:
+            result["verdict"] = "contaminated"
+            result["leaked_head"] = leak
+    result["duration_sec"] = round(duration, 2)
+    result["asr_sec"] = round(time.monotonic() - started, 2)
     _emit({"type": "result", "payload": result})
 
 

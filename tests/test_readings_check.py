@@ -118,7 +118,7 @@ def test_contaminated_speech_is_regenerated_and_the_best_kept(env, monkeypatch, 
     ])
     checked: list[str] = []
 
-    async def fake_check(_settings, audio, expected):
+    async def fake_check(_settings, audio, expected, references=None):
         checked.append(audio.name)
         return dict(next(verdicts))
 
@@ -152,7 +152,7 @@ def test_retries_stop_at_the_limit(env, monkeypatch, tmp_path):
     ensure_directories(settings)
     manager = _manager(settings)
 
-    async def always_bad(_settings, audio, expected):
+    async def always_bad(_settings, audio, expected, references=None):
         return {"verdict": "truncated", "similarity": 0.4, "length_ratio": 0.3}
 
     count = {"n": 0}
@@ -242,3 +242,25 @@ def test_later_retries_vary_punctuation_only():
     assert _vary_punctuation("待って……行くぞ") == "待って、行くぞ"
     assert _vary_punctuation("はい、行くぞ") == "はい。行くぞ"
     assert _vary_punctuation("行くぞ") == "行くぞ。"
+
+
+def test_leaked_reference_and_runaway_are_contamination():
+    pytest.importorskip("fugashi")
+    pytest.importorskip("unidic_lite")
+    spec = importlib.util.spec_from_file_location("check_worker", ROOT / "worker_packs/speech_check/worker.py")
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    reference = "今日はここまでにしましょう。ゆっくり休んでください。"
+    expected = worker.kana_of("こちら残存周波数七、灰の傭兵団。")
+    # 長い台詞では長さの比に出ない混入（2026-12-07 の実測: 比 1.13）
+    leaked = worker.kana_of("ゆっくり休んでください。こちら残存周波数七、灰の傭兵団")
+    assert worker.leaked_head(expected, leaked, [reference]) == "ゆっくりやすんでください"
+    assert worker.leaked_head(expected, expected, [reference]) is None
+    # 24 字の台詞が 423 秒になった暴走は、書き起こさずに見分ける
+    assert worker.runaway_limit_sec(worker.kana_of("読め。灰梟へ向かう。")) < 423
+
+
+def test_reference_texts_come_from_the_voice():
+    request = {"input": {"_internal_voice": {"recipe": {
+        "anchor_text": "見本", "references": {"joy": {"text": "やった"}, "neutral": {"text": "見本"}}}}}}
+    assert speech_check.reference_texts(request) == ["見本", "やった"]

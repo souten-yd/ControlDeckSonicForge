@@ -1153,7 +1153,8 @@ class JobManager:
             await progress(0.9, "Checking the reading")
             try:
                 checked = await speech_check.check(
-                    self.settings, Path(str(current.output_path)), spoken
+                    self.settings, Path(str(current.output_path)), spoken,
+                    speech_check.reference_texts(request),
                 )
             except speech_check.CheckUnavailable as exc:
                 target = best[0] if best else current
@@ -1167,6 +1168,8 @@ class JobManager:
                 "similarity": checked.get("similarity"),
                 "length_ratio": checked.get("length_ratio"),
                 "asr_text": checked.get("asr_text"),
+                "duration_sec": checked.get("duration_sec"),
+                "runaway": bool(checked.get("runaway")),
             })
             if best is None or speech_check.score(checked) > speech_check.score(best[1]):
                 best = (current, checked)

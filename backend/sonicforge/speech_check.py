@@ -67,7 +67,22 @@ def applies_to(text: str) -> bool:
     return bool(_JAPANESE.search(text or ""))
 
 
-async def check(settings: Settings, audio: Path, expected: str) -> dict[str, Any]:
+def reference_texts(request: dict[str, Any]) -> list[str]:
+    """声の見本の書き起こし（混入して聞こえうる文）。声の複製は見本の文の続きを喋ることがある。"""
+    inp = request.get("input") or {}
+    recipe = ((inp.get("_internal_voice") or {}).get("recipe")) or {}
+    texts = [recipe.get("reference_text"), recipe.get("anchor_text"), inp.get("reference_text")]
+    references = recipe.get("references")
+    if isinstance(references, dict):
+        texts.extend((item or {}).get("text") for item in references.values() if isinstance(item, dict))
+    seen: list[str] = []
+    for text in texts:
+        if isinstance(text, str) and text.strip() and text.strip() not in seen:
+            seen.append(text.strip())
+    return seen[:6]
+
+
+async def check(settings: Settings, audio: Path, expected: str, references: list[str] | None = None) -> dict[str, Any]:
     python = runtime_python(settings)
     if python is None:
         raise CheckUnavailable("speech-check is not installed")
@@ -82,7 +97,7 @@ async def check(settings: Settings, audio: Path, expected: str) -> dict[str, Any
         "CUDA_VISIBLE_DEVICES": "",
         "OMP_NUM_THREADS": str(THREADS),
     }
-    payload = {"audio": str(audio), "expected": expected, "threads": THREADS}
+    payload = {"audio": str(audio), "expected": expected, "threads": THREADS, "references": references or []}
     async with _gate:
         proc = await asyncio.create_subprocess_exec(
             str(python), str(script),
@@ -133,6 +148,8 @@ def summary(result: dict[str, Any], attempts: list[dict[str, Any]]) -> dict[str,
         "expected_kana": result.get("expected_kana"),
         "heard_kana": result.get("heard_kana"),
         "asr_sec": result.get("asr_sec"),
+        "duration_sec": result.get("duration_sec"),
+        "runaway": bool(result.get("runaway")),
         "attempts": attempts,
         "dictionary_candidates": [
             {"term": item["term"], "reading": item["expected"], "heard": item.get("heard", "")}

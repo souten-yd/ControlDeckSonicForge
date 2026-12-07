@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from . import audio_loop
+from . import audio_loop, readings, speech_check
 
 # 音楽が「枠を絞ってでも動く」ときに要る VRAM。
 #
@@ -173,6 +173,14 @@ class HostedExecution:
 
     def scaled(self, progress: float) -> float:
         return min(1.0, self.progress_offset + self.progress_span * max(0.0, min(1.0, progress)))
+
+
+def _vary_punctuation(text: str) -> str:
+    """作り直しの 2 回目から、読みを変えずに句読点だけ少し変える（間の取り方が変わる）。"""
+    varied = text.replace("……", "、").replace("…", "、").replace("――", "、")
+    if varied == text:
+        varied = text.replace("、", "。", 1) if "、" in text else text.rstrip("。") + "。"
+    return varied
 
 
 class JobManager:
@@ -997,6 +1005,10 @@ class JobManager:
             }
             child_request = self._apply_tts_preferences(child_request)
             child_request = self._resolve_voice(child_request)
+            # 読みの辞書は一括でもかける（共通はいつも。プロジェクトの辞書は一括の要求の
+            # input.reading_dictionaries）。検査と作り直しは 1 本の読み上げだけ（一括は行数が多い）。
+            child_request["input"]["reading_dictionaries"] = (request.get("input") or {}).get("reading_dictionaries")
+            child_request, _hits = self._apply_readings(child_request)
 
             async def child_progress(value: float, message: str) -> None:
                 base = index / max(total, 1)
@@ -1105,6 +1117,92 @@ class JobManager:
             "partial": failed > 0,
         }
 
+    def _apply_readings(self, request: dict) -> tuple[dict, list[dict]]:
+        """読みの辞書を読み上げる文にかける。元の文は `_internal_original_text` に残す。"""
+        inp = dict(request.get("input") or {})
+        ids = readings.resolve_ids(inp.get("reading_dictionaries"))
+        text = str(inp.get("text") or "")
+        spoken, hits = readings.apply(self.settings.data_dir, text, ids)
+        if spoken != text:
+            inp["_internal_original_text"] = text
+            inp["text"] = spoken
+        return {**request, "input": inp}, hits
+
+    async def _check_speech(
+        self,
+        request: dict,
+        result: WorkerResult,
+        work_dir: Path,
+        progress,
+        execution: "HostedExecution | None",
+    ) -> WorkerResult:
+        """読み上げた音を書き起こして台本と比べ、混入・暴走・読み落としは作り直す。"""
+        inp = request.get("input") or {}
+        opts = speech_check.options(inp)
+        spoken = str(inp.get("text") or "")
+        if opts["mode"] == "off" or not speech_check.applies_to(spoken):
+            return result
+        if speech_check.runtime_python(self.settings) is None:
+            result.payload["speech_check"] = {"verdict": "unavailable", "reason": "speech-check is not installed"}
+            return result
+        attempts: list[dict] = []
+        best: tuple[WorkerResult, dict] | None = None
+        current = result
+        retry = 0
+        while True:
+            await progress(0.9, "Checking the reading")
+            try:
+                source = Path(str(current.output_path))
+                checked = await speech_check.check(
+                    self.settings, source, spoken,
+                    speech_check.reference_texts(request),
+                    trim_to=source.with_name(f"{source.stem}.trimmed{source.suffix}"),
+                )
+                if checked.get("trimmed_path") and Path(checked["trimmed_path"]).is_file():
+                    # 頭に混ざった声の見本の文を切った音に差し替える（作り直すより確か）
+                    current.output_path = Path(checked["trimmed_path"])
+                    current.payload["trimmed_head_sec"] = checked.get("trimmed_head_sec")
+            except speech_check.CheckUnavailable as exc:
+                target = best[0] if best else current
+                target.payload["speech_check"] = {
+                    "verdict": "unavailable", "reason": str(exc)[:300], "attempts": attempts,
+                }
+                return target
+            attempts.append({
+                "seed": current.payload.get("seed", request.get("seed") if retry == 0 else None),
+                "verdict": checked.get("verdict"),
+                "similarity": checked.get("similarity"),
+                "length_ratio": checked.get("length_ratio"),
+                "asr_text": checked.get("asr_text"),
+                "duration_sec": checked.get("duration_sec"),
+                "runaway": bool(checked.get("runaway")),
+                "trimmed_head_sec": checked.get("trimmed_head_sec"),
+            })
+            if best is None or speech_check.score(checked) > speech_check.score(best[1]):
+                best = (current, checked)
+            if checked.get("verdict") not in speech_check.RETRY_VERDICTS or retry >= opts["max_retries"]:
+                break
+            retry += 1
+            seed = int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF
+            attempts[-1]["retried_with_seed"] = seed
+            await progress(0.5, f"Regenerating ({checked.get('verdict')})")
+            # seed は要求の seed（Irodori・GPT-SoVITS が読む）と、声に固定された seed を
+            # 上書きする内部の項目（Qwen3-TTS の声の複製が読む）の両方で替える。
+            # 2 回目からは句読点も少し変える（同じ seed の癖から外すため）。
+            retry_input = {**(request.get("input") or {}), "_internal_retry_seed": seed}
+            if retry >= 2:
+                retry_input["text"] = _vary_punctuation(str(retry_input.get("text") or ""))
+            current = await execute(
+                self.settings,
+                self._with_vram_budget({**request, "seed": seed, "input": retry_input}, execution),
+                work_dir / f"retry-{retry}",
+                progress,
+            )
+            current.payload.setdefault("seed", seed)
+        chosen, checked = best
+        chosen.payload["speech_check"] = speech_check.summary(checked, attempts)
+        return chosen
+
     async def _run(self, job_id: str) -> None:
         await self._set(job_id, state="running", progress=0.01)
         with self.session_factory() as session:
@@ -1155,6 +1253,10 @@ class JobManager:
                 )
                 return
 
+            tts = request.get("task") == "speech.tts.synthesize"
+            readings_hits: list[dict] = []
+            if tts:
+                request, readings_hits = self._apply_readings(request)
             async with self.serialized(job_id):
                 result = await execute(
                     self.settings,
@@ -1162,6 +1264,15 @@ class JobManager:
                     work_dir,
                     progress,
                 )
+                if tts and result.output_path:
+                    # 作り直しも同じ順番・同じ GPU の貸し出しのうちで行う。
+                    result = await self._check_speech(
+                        request, result, work_dir, progress, execution
+                    )
+            if tts:
+                result.payload["readings_applied"] = readings_hits
+                if readings_hits:
+                    result.payload["spoken_text"] = request["input"]["text"]
             output_asset = None
             output_commit = None
             if result.output_path:

@@ -16,6 +16,7 @@ import {
   app, cancelJob, downloadAssets, isActive, jobError, jobView, loadAssets, loadCapabilities, loadCredentials, loadJobs, loadSetup,
   navigate, reloadAll, setupNeededFor, startSetup, taskLabel,
 } from "./state";
+import { AppliedReadings, ReadingsSection, SpeechCheckView, type SpeechCheck } from "./readings";
 import { VoicesPanel } from "./voices";
 
 /* ── 作る ───────────────────────────────────────────────────────────────── */
@@ -138,6 +139,8 @@ export function ActivityView() {
                   {job.state === "failed" && expert && errorDetail(jobError(job)) && (
                     <details className="fk-hint"><summary>{t("result.rawError")}</summary><pre className="fk-pre">{errorDetail(jobError(job))}</pre></details>
                   )}
+                  {job.state === "succeeded" && Boolean(job.result?.speech_check) && <SpeechCheckView check={job.result.speech_check as SpeechCheck} />}
+                  {job.state === "succeeded" && <AppliedReadings applied={job.result?.readings_applied} />}
                   {job.state === "succeeded" && typeof job.result?.text === "string" && !assetId && <div className="fk-hint sf-clamp">{job.result.text}</div>}
                 </ListItem>
               );
@@ -304,6 +307,8 @@ export function SettingsView() {
         <ErrorNotice error={error} />
         <ExpertHint items={[t("component.gpt-sovits"), t("setup.repair"), t("setup.plan"), t("device.title"), t("diagnostics.title")]} />
       </Section>
+
+      <ReadingsSection />
 
       <Section title={t("display.title")}>
         <List>

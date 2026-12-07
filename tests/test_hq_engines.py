@@ -44,7 +44,7 @@ def _fake_runtime(settings, runtime_id: str) -> None:
 def test_hq_profile_pins_revisions_and_checks_imports(env, monkeypatch):
     monkeypatch.setattr(setup_mod, "detect_backend", lambda: "rocm")
     specs = {spec.component: spec for spec in setup_mod.runtime_specs(load_settings(), "hq-audio")}
-    assert set(specs) == {"sfx-moss", "tts-irodori"}
+    assert set(specs) == {"sfx-moss", "tts-irodori", "speech-check"}
     assert specs["sfx-moss"].runtime_id == "sfx-moss-rocm"
     assert "moss_soundeffect_v2" in specs["sfx-moss"].smoke_imports
     assert "irodori_tts.inference_runtime" in specs["tts-irodori"].smoke_imports
@@ -60,7 +60,7 @@ def test_hq_profile_pins_revisions_and_checks_imports(env, monkeypatch):
 
 def test_hq_components_need_rocm(env, monkeypatch):
     monkeypatch.setattr(setup_mod, "detect_backend", lambda: "cpu")
-    specs = setup_mod.runtime_specs(load_settings(), "hq-audio")
+    specs = [spec for spec in setup_mod.runtime_specs(load_settings(), "hq-audio") if spec.component != "speech-check"]
     blockers = setup_mod._blockers(specs)
     assert any("sfx-moss" in item for item in blockers)
     assert any("tts-irodori" in item for item in blockers)

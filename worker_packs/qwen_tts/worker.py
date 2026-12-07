@@ -60,6 +60,24 @@ def make_room(cache: "OrderedDict", limit: int, release) -> int:
     return dropped
 
 
+# 1 秒あたりの音の token（Qwen3-TTS-12Hz）。
+TOKENS_PER_SEC = 12
+# 上流の既定の上限は 8192 token（約 680 秒）。止まらなくなった読み上げは上限まで
+# 喋り続ける（実測 2026-12-07: 24 字の台詞が 423 秒・23 字が 655 秒、1 行 800〜1100 秒
+# かかった例も）。本文の長さから上限を決める。日本語は 1 字 1 秒、それ以外は 4 字 1 秒を
+# 上限にする（普通の台詞は日本語で 1 字 0.15〜0.25 秒。間の長い演技でも 4 倍の余裕がある）。
+MIN_LIMIT_SEC = 15.0
+
+
+def max_new_tokens_for(text: str) -> int:
+    per_char = float(os.environ.get("SONICFORGE_QWEN_TTS_SEC_PER_CHAR", "1.0"))
+    compact = re.sub(r"\s+", "", text)
+    japanese = len(re.findall(r"[\u3040-\u30ff\u3400-\u9fff]", compact))
+    seconds = japanese * per_char + (len(compact) - japanese) * per_char / 4
+    return int(max(MIN_LIMIT_SEC, seconds) * TOKENS_PER_SEC)
+
+
+
 def _seed_everything(seed) -> None:
     """乱数を置く。置かないと design は同じ注文文でも別人を返す。
 
@@ -203,7 +221,12 @@ def handle(payload: dict) -> None:
             )
         # 声を作ったときの seed を台詞にも置く。同じ声・同じ台詞なら同じ音が
         # 返るので、作り直しても素材が入れ替わらない。
-        _seed_everything(recipe.get("seed"))
+        # ただし検査に落ちて作り直すとき（`_internal_retry_seed`）は seed を替える。
+        # 替えないと同じバイト列が返り、作り直しが意味を持たない（実測 2026-12-07:
+        # 本番の Qwen3-TTS は同じ文・同じ声から毎回まったく同じ音を返した）。
+        retry_seed = inp.get("_internal_retry_seed")
+        _seed_everything(retry_seed if retry_seed is not None else recipe.get("seed"))
+        kwargs["max_new_tokens"] = max_new_tokens_for(text)
         wavs, sr = tts.generate_voice_clone(**kwargs)
         mode = "clone"
         speaker = voice.get("name")
@@ -306,7 +329,10 @@ def handle(payload: dict) -> None:
         )
         tts = _model(model_id)
         _emit({"type": "progress", "progress": 0.55, "message": "Synthesizing"})
+        if inp.get("_internal_retry_seed") is not None:
+            _seed_everything(inp["_internal_retry_seed"])
         wavs, sr = tts.generate_custom_voice(
+            max_new_tokens=max_new_tokens_for(text),
             text=text,
             language=language,
             speaker=str(speaker),
@@ -336,6 +362,10 @@ def handle(payload: dict) -> None:
             cursor += len(array)
         sf.write(output, np.concatenate(pieces), sr)
     else:
+        # 1 本でも境目を添える。声を作るとき、感情を neutral だけにすると見本は 1 本で、
+        # 呼んだ側は「1 本そろったか」を segments の数で見る（実測 2026-12-07:
+        # emotions=["neutral"] で voice_sample_incomplete「0 本」で断られた）。
+        segments.append({"start": 0, "end": len(wavs[0])})
         sf.write(output, wavs[0], sr)
     _emit(
         {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import shutil
@@ -21,7 +22,7 @@ from sqlalchemy import and_, or_
 from sqlalchemy.orm import selectinload
 
 from . import asset_download
-from . import workers
+from . import readings, workers
 from .capabilities import capability_document
 from .models_catalog import model_document
 from .config import ensure_directories, load_settings
@@ -306,6 +307,87 @@ async def set_tts_preferences(body: TtsPreferenceUpdate):
             )
     except tts_models.ModelPackError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# 読みの変換辞書（docs/20-readings-and-speech-check.md）。表記 → 読みを、読み上げの前に
+# どの engine でも同じようにかける。`common` はいつもかかり、ほかは要求の
+# `input.reading_dictionaries` で名指しする。
+def _readings_error(exc: readings.ReadingsError) -> HTTPException:
+    status = 404 if exc.code in {"dictionary_not_found", "entry_not_found"} else 409 if exc.code == "dictionary_exists" else 422
+    return HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)})
+
+
+@app.get("/addon/v1/readings")
+async def list_readings():
+    return {"dictionaries": readings.list_dictionaries(settings.data_dir)}
+
+
+@app.post("/addon/v1/readings")
+async def create_readings(request: Request):
+    value = await request.json()
+    try:
+        return readings.create(settings.data_dir, str(value.get("id") or ""), value.get("name"))
+    except readings.ReadingsError as exc:
+        raise _readings_error(exc) from exc
+
+
+@app.get("/addon/v1/readings/{dictionary_id}")
+async def get_readings(dictionary_id: str):
+    try:
+        return readings.get(settings.data_dir, dictionary_id)
+    except readings.ReadingsError as exc:
+        raise _readings_error(exc) from exc
+
+
+@app.delete("/addon/v1/readings/{dictionary_id}")
+async def delete_readings(dictionary_id: str):
+    try:
+        readings.delete(settings.data_dir, dictionary_id)
+    except readings.ReadingsError as exc:
+        raise _readings_error(exc) from exc
+    return {"deleted": dictionary_id}
+
+
+@app.post("/addon/v1/readings/{dictionary_id}/entries")
+async def add_reading_entries(dictionary_id: str, request: Request):
+    """項目を足す（同じ表記は読みを置き換える）。{entries: [...]} か {term, reading, note}。"""
+    value = await request.json()
+    entries = value.get("entries") if isinstance(value, dict) and "entries" in value else [value]
+    try:
+        result = readings.upsert_entries(settings.data_dir, dictionary_id, entries if isinstance(entries, list) else [])
+    except readings.ReadingsError as exc:
+        raise _readings_error(exc) from exc
+    return {"id": result["id"], "count": len(result["entries"])}
+
+
+@app.post("/addon/v1/readings/{dictionary_id}/entries/delete")
+async def delete_reading_entry(dictionary_id: str, request: Request):
+    value = await request.json()
+    try:
+        result = readings.remove_entry(settings.data_dir, dictionary_id, str(value.get("term") or ""))
+    except readings.ReadingsError as exc:
+        raise _readings_error(exc) from exc
+    return {"id": result["id"], "count": len(result["entries"])}
+
+
+@app.post("/addon/v1/readings/{dictionary_id}/import")
+async def import_readings(dictionary_id: str, request: Request):
+    """取り込み。{data: <ChaosHead の tts_readings.json などの中身>, replace: bool}。
+
+    辞書が無ければ作る（プロジェクトの辞書を 1 回で用意できるように）。"""
+    value = await request.json()
+    try:
+        if dictionary_id != readings.COMMON and not any(
+            item["id"] == dictionary_id for item in readings.list_dictionaries(settings.data_dir)
+        ):
+            readings.create(settings.data_dir, dictionary_id, value.get("name"))
+        return readings.import_entries(
+            settings.data_dir, dictionary_id, value.get("data"), replace=bool(value.get("replace"))
+        )
+    except readings.ReadingsError as exc:
+        raise _readings_error(exc) from exc
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail={"code": "invalid_import", "message": str(exc)[:200]}) from exc
 
 
 @app.get("/addon/v1/tts/models")

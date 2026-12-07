@@ -12,6 +12,7 @@ import {
 } from "./constants";
 import { CommonAdvanced, SetupGate, Stage, useGated } from "./shared";
 import { app, submitTask } from "./state";
+import { ReadingDictionaryPicker } from "./readings";
 import { openVoiceSheet } from "./voices";
 
 const JAPANESE = /[぀-ヿ㐀-鿿]/;
@@ -46,7 +47,7 @@ function CreateLayout({ purpose, onSubmit, submitLabel, disabled, error, childre
 
 /* ── 話す ───────────────────────────────────────────────────────────────── */
 export const speakForm = createStore({
-  text: "", voiceId: "", style: "auto", language: "auto", styleInstruction: "", speaker: "", common: defaultCommon(),
+  text: "", voiceId: "", style: "auto", language: "auto", styleInstruction: "", speaker: "", readingDictionaries: [] as string[], speechCheck: "auto", common: defaultCommon(),
 });
 
 async function saveEngine(engineId: string): Promise<void> {
@@ -88,6 +89,9 @@ export function SpeakForm() {
     // Irodori は日本語の自然文を caption として読む（英語の preset は効かない）。input.style は送らない。
     if (irodori) { if (instruction) input.emotion = instruction; }
     else if (!gpt && instruction) input.style = { preset: preset.id, instruction };
+    // 辞書と検査は、触ったときだけ送る（既定は共通の辞書だけ・auto。サーバーの既定と同じ）。
+    if (expert && form.readingDictionaries.length) input.reading_dictionaries = form.readingDictionaries;
+    if (expert && form.speechCheck !== "auto") input.speech_check = form.speechCheck;
     try {
       await submitTask("speak", "/tasks", {
         ...commonParts(expert ? form.common : defaultCommon(), irodori ? IRODORI_ENGINE : null), task: "speech.tts.synthesize", input,
@@ -119,7 +123,7 @@ export function SpeakForm() {
           <Chips label={t("speak.language")} value={form.language} onChange={(language) => speakForm.set({ language })} choices={languageChoices()} />
         </Field>
       )}
-      <ExpertHint items={[t("speak.engine"), t("adv.quality"), t("adv.format")]} />
+      <ExpertHint items={[t("speak.engine"), t("readings.pick"), t("check.mode"), t("adv.quality"), t("adv.format")]} />
       <ExpertOnly>
         <Field label={t("speak.engine")} hint={voice?.engine_id ? t("speak.engineFromVoice") : gpt ? t("speak.engineGptHint") : irodori ? t("speak.engineIrodoriHint") : t("speak.engineHint")}>
           <Chips label={t("speak.engine")} value={engine} disabled={Boolean(voice?.engine_id)}
@@ -142,6 +146,11 @@ export function SpeakForm() {
               options={[{ value: "", label: t("speak.speakerAuto") }, ...BUILT_IN_SPEAKERS.map((item) => ({ value: item.id, label: item.label }))]} />
           </Field>
         )}
+        <ReadingDictionaryPicker value={form.readingDictionaries} onChange={(readingDictionaries) => speakForm.set({ readingDictionaries })} />
+        <Field label={t("check.mode")} hint={t("check.modeHint")}>
+          <Chips label={t("check.mode")} value={form.speechCheck} onChange={(speechCheck) => speakForm.set({ speechCheck })}
+            choices={[{ value: "auto", label: t("check.mode.auto") }, { value: "report", label: t("check.mode.report") }, { value: "off", label: t("check.mode.off") }]} />
+        </Field>
       </ExpertOnly>
       <CommonAdvanced value={form.common} onChange={(common) => speakForm.set({ common })} task="speech.tts.synthesize" />
     </CreateLayout>

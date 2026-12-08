@@ -289,10 +289,17 @@ class SetupApplyRequest(BaseModel):
         "full-studio",
         "cpu-essentials",
         "custom",
+        # 追加の部品は画面の「ここで入れる」が profile として直接送る（0.10.1 で受けるようにした。
+        # 0.10.0 では 422 で断っていた）。setup.PROFILE_COMPONENTS と同じ名前。
+        "speech-check",
+        "sfx-moss",
+        "tts-irodori",
+        "hq-audio",
     ] = "speech-essentials"
     components: list[
-        Literal["speech-essentials", "gpt-sovits", "game-audio", "music"]
-    ] = Field(default_factory=list, max_length=4)
+        Literal["speech-essentials", "gpt-sovits", "game-audio", "music",
+                "speech-check", "sfx-moss", "tts-irodori"]
+    ] = Field(default_factory=list, max_length=7)
     accepted_terms: list[str] = Field(default_factory=list, max_length=16)
 
 

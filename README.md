@@ -8,6 +8,7 @@ It is deliberately isolated from ControlDeck core and from MediaForge runtime en
 - Japanese **and English** first-class TTS/ASR product support, with Japanese quality prioritized in benchmarking
 - mixed Japanese/English speech and game-localization workflows
 - voice cloning, voice design and expressive dialogue rendering
+- Japanese speech with **Irodori-TTS** (optional `tts-irodori` pack): order the voice and delivery by a Japanese description, or read in the voice of a sample audio; the same `generate` / `voice/create` / MCP routes as the default engine (`docs/19-hq-audio-models.md` §5)
 - game-oriented SFX, ambience, UI sound and voice-pack generation
 - local music generation, remix, extension and loop workflows
 - Localization Studio for bilingual dialogue batches and project export

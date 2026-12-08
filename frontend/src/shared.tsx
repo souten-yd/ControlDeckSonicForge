@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from "react";
 import {
-  Button, Card, Chips, confirmDialog, describeError, errorDetail, ExpertOnly, Field, formatDateTime, formatDuration, hasMessage,
+  Button, Card, Chips, confirmDialog, describeError, ErrorNotice, errorDetail, ExpertOnly, Field, formatDateTime, formatDuration, hasMessage,
   JobCard, LazyAudio, MenuButton, Notice, Row, Select, Stack, t, TextInput, toast, useExpert, useLocale,
   type MenuItem,
 } from "@forge/kit";
 import { assetContentUrl, host, type Asset, type CommonOptions, type Job } from "./api";
 import { AppliedReadings, SpeechCheckView, type SpeechCheck } from "./readings";
 import { QUALITIES, type PurposeId } from "./constants";
-import { app, cancelJob, deleteAssets, downloadAssets, isActive, jobView, navigate, setupNeededFor, taskLabel } from "./state";
+import { app, cancelJob, deleteAssets, downloadAssets, isActive, jobView, navigate, setupNeededFor, startSetup, taskLabel } from "./state";
 
 /** 素材 1 件に対する操作。ライブラリ・結果・最近作ったもの、どこでも同じ並びで出す。 */
 export function assetMenu(asset: Pick<Asset, "id">, after?: () => void): MenuItem[] {
@@ -49,11 +49,26 @@ export function assetTags(asset: Asset): string[] {
 export function SetupGate({ capability, component: engineComponent }: { capability: string | undefined; component?: string }) {
   useLocale();
   const component = app.use((state) => setupNeededFor(state, capability, engineComponent));
+  const job = app.use((state) => state.jobs.find((item) => item.task === "system.setup" && isActive(item)) ?? null);
+  const [error, setError] = useState<unknown>(null);
   if (!component) return null;
+  // 同意の手続きが要らない追加の部品は、ここからそのまま入れられる（重みの取得を含む）。
+  // 同意が要る部品（game-audio）と、入れ方を選ぶ部品は設定へ送る。
+  const direct = component === "tts-irodori" || component === "sfx-moss";
+  const start = async () => {
+    setError(null);
+    try { await startSetup("apply", { profile: component, components: [], accepted_terms: [] }); }
+    catch (reason) { setError(reason); }
+  };
   return (
-    <Notice tone="warn" actions={<Button size="sm" variant="primary" data-open-setup onClick={() => navigate("settings")}>{t("fk.openSettings")}</Button>}>
+    <Notice tone="warn" actions={<>
+      {direct && <Button size="sm" variant="primary" data-install={component} disabled={Boolean(job)} onClick={() => void start()}>{t("gate.install")}</Button>}
+      <Button size="sm" variant={direct ? "ghost" : "primary"} data-open-setup onClick={() => navigate("settings")}>{t("fk.openSettings")}</Button>
+    </>}>
       <b>{t("gate.title", { name: t(`component.${component}`) })}</b>
       <div className="fk-hint">{t(`component.${component}.detail`)}</div>
+      {job && <div style={{ marginTop: 8 }}><JobCard job={jobView(job)} onCancel={(id) => void cancelJob(id)} /></div>}
+      <ErrorNotice error={error} />
     </Notice>
   );
 }

@@ -92,6 +92,7 @@ export const IRODORI_ENGINE = "tts.irodori";
 export const STABLE_AUDIO_SFX_ENGINE = "audio.stable-audio-3";
 export const MOSS_SFX_ENGINE = "audio.moss-sfx";
 export const MOSS_SFX_COMPONENT = "sfx-moss";
+export const IRODORI_COMPONENT = "tts-irodori";
 export const GPT_SOVITS_BASE_MODEL = "lj1995/GPT-SoVITS";
 
 export const SETUP_COMPONENTS: { id: string; profile: string | null; expert?: boolean }[] = [

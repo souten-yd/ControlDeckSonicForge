@@ -511,6 +511,38 @@ def test_new_engines_are_selectable_and_sent_only_when_chosen():
         assert messages.count(f'"{key}"') == 2, key
 
 
+def test_irodori_can_be_installed_from_where_it_is_chosen_and_used_two_ways():
+    """Irodori を選ぶ所（読み上げ・声づくり）から、部品（重みの取得を含む）をそのまま入れられ、
+    進み具合が見えること。説明文で作る声・見本の音で読む入口があること。
+
+    根拠: 2026-12-08 の依頼「モデルのダウンロードを機能ページにつけて」。以前は未準備だと
+    選べず（無効）、設定を開かないと入れられなかった。
+    """
+    shared = _read("src/shared.tsx")
+    forms = _read("src/forms.tsx")
+    voices = _read("src/voices.tsx")
+    built = _read("app.js")
+    # 入れるボタンと、進行中のジョブの表示（同意が要る部品は設定へ送る）
+    assert 'data-install={component}' in shared and 'startSetup("apply"' in shared
+    assert 'item.task === "system.setup"' in shared and "JobCard" in shared
+    assert 'component === "tts-irodori"' in shared
+    # 読み上げ: 未準備でも選べ（無効にしない）、選ぶと準備の案内が出て送信は止まる
+    assert "disabled: !irodoriInstalled" not in forms
+    assert 'useGated("speech.tts.synthesize", irodori ? IRODORI_COMPONENT : undefined)' in forms
+    assert "component={irodori ? IRODORI_COMPONENT : undefined}" in forms
+    # (b) 見本の音: 選んだ Irodori のときだけ upload_id を送る
+    assert "input.upload_id = reference.uploadId" in forms
+    # (a') 声づくり: 説明文から作る声と複製の声に Irodori を選べる（日本語専用）
+    assert "engine_id: useIrodori ? IRODORI_ENGINE : null" in voices
+    assert 'languages: useIrodori ? ["ja"] : languages' in voices
+    # 成果物（コミットする app.js）にも入っていること
+    assert "data-install" in built and "upload_id" in built
+    messages = _read("src/messages.ts")
+    for key in ("gate.install", "speak.irodoriReference", "voice.designEngineHint",
+                "model.Aratako/Irodori-TTS-600M-v3-VoiceDesign"):
+        assert messages.count(f'"{key}"') == 2, key
+
+
 def test_reading_dictionary_and_speech_check_reach_the_built_screen():
     """読みの辞書の画面・読み上げの要求の新しい項目・検査結果の描画が、成果物に入っていること。"""
     built = _read("app.js")

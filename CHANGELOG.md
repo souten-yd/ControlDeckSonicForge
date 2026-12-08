@@ -1,5 +1,11 @@
 # 変更履歴
 
+## 0.10.1 — 2026-12-08
+
+### 直した不具合
+
+- **画面の「ここで入れる」で Irodori（`tts-irodori`）・MOSS（`sfx-moss`）を入れられなかった。** 設定の API（`/addon/v1/setup/apply`）の profile にこの名前が無く、422 で断っていた。`PROFILE_COMPONENTS` にある名前を全部受けるようにし、試験（`tests/test_setup_profiles_schema.py`）で両方がそろっていることを確かめる。
+
 ## 0.10.0 — 2026-12-08
 
 Irodori を「説明文で使う」「見本の声で使う」の 2 通りで、従来と同じ経路（`generate`・`voice/create`・MCP）から使えるようにした版（0.8.0・0.9.0 を含めて正式版にする）。

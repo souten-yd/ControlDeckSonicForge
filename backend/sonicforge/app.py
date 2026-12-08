@@ -704,6 +704,9 @@ async def create_voice(body: VoiceCreate, request: Request):
                 "sample_text": recipe.get("sample_text"),
                 "seed": recipe.get("seed"),
                 "emotions": recipe.get("emotions"),
+                # 画面で engine を選んだ声（Irodori など）。無ければ従来どおり Qwen3-TTS。
+                "engine": body.engine_id,
+                "model": recipe.get("model"),
             },
             request, identity,
         )
@@ -1024,6 +1027,8 @@ def _voice_summary(voice: Voice) -> dict[str, Any]:
         "voice_id": voice.id,
         "name": voice.name,
         "method": method,
+        # この声を読む engine（tts.qwen3 / tts.irodori）。声は作った engine で読む。
+        "engine": voice.engine_id,
         "languages": voice.languages or [],
         "speaker": recipe.get("speaker"),
         "description": recipe.get("design_instruction"),
@@ -1063,10 +1068,11 @@ async def _store_voice_reference(source: Path, suffix: str = ".wav") -> str:
 
 
 def _save_voice(name: str, source_type: str, languages: list[str],
-                recipe: dict[str, Any], *, rights_confirmed: bool) -> Voice:
+                recipe: dict[str, Any], *, rights_confirmed: bool,
+                engine_id: str = tts_models.QWEN_ENGINE) -> Voice:
     row = Voice(
         id=f"voice:{uuid.uuid4()}", name=name, source_type=source_type,
-        languages=languages, engine_id=tts_models.QWEN_ENGINE,
+        languages=languages, engine_id=engine_id,
         recipe=recipe, rights_confirmed=rights_confirmed,
     )
     with session_factory() as session:
@@ -1077,10 +1083,43 @@ def _save_voice(name: str, source_type: str, languages: list[str],
     return row
 
 
+VOICE_ENGINES = frozenset({tts_models.QWEN_ENGINE, tts_models.IRODORI_ENGINE})
+
+
+def _voice_engine(value: dict[str, Any], method: str, languages: list[str]) -> tuple[str, str | None]:
+    """voice/create の engine（既定は Qwen3-TTS）。Irodori は design と clone だけ・日本語だけ。
+
+    返り値は (engine, Irodori の型)。型は routing.model にそのまま渡す（worker が検証する）。
+    """
+    engine = str(value.get("engine") or tts_models.QWEN_ENGINE)
+    if engine not in VOICE_ENGINES:
+        raise HTTPException(status_code=422, detail={
+            "code": "invalid_voice_engine",
+            "message": f"engine は {', '.join(sorted(VOICE_ENGINES))} のいずれかです",
+        })
+    model = str(value.get("model") or "").strip() or None
+    if engine == tts_models.IRODORI_ENGINE:
+        if method == "preset":
+            raise HTTPException(status_code=422, detail={
+                "code": "invalid_voice_engine",
+                "message": "Irodori には内蔵話者（preset）が無い。design か clone を選ぶ",
+            })
+        if languages != ["ja"]:
+            raise HTTPException(status_code=422, detail={
+                "code": "unsupported_language",
+                "message": "Irodori の声は日本語専用です（languages は [\"ja\"]）",
+            })
+    else:
+        model = None
+    return engine, model
+
+
 async def _create_voice(
     method: str, name: str, languages: list[str],
     value: dict[str, Any], request: Request, identity: HostIdentity | None,
 ) -> dict[str, Any]:
+    engine, irodori_model = _voice_engine(value, method, languages)
+    extra_recipe = {"irodori_model": irodori_model} if irodori_model else {}
     if method == "preset":
         speaker = str(value.get("speaker") or "")
         if speaker not in voice_catalog.SPEAKER_NAMES:
@@ -1099,7 +1138,8 @@ async def _create_voice(
                 "message": "人の声を複製するには rights_confirmed が要ります",
             })
         reference_text = str(value.get("reference_text") or "").strip()
-        if not reference_text:
+        # Irodori は見本の書き起こしを使わない（音だけで声を写す）。Qwen3 は要る。
+        if not reference_text and engine != tts_models.IRODORI_ENGINE:
             raise HTTPException(status_code=422, detail={
                 "code": "reference_text_required",
                 "message": "参照音声の書き起こしが要ります。無いと声質が落ちます",
@@ -1127,7 +1167,8 @@ async def _create_voice(
         row = _save_voice(name, "clone", languages, {
             "method": "clone", "reference_audio": stored,
             "reference_text": reference_text, "rights_basis": "user_confirmed",
-        }, rights_confirmed=True)
+            **extra_recipe,
+        }, rights_confirmed=True, engine_id=engine)
         return _voice_summary(row)
 
     description = str(value.get("description") or "").strip()
@@ -1156,12 +1197,15 @@ async def _create_voice(
         "method": "design", "design_instruction": description,
         "anchor_text": anchor, "seed": seed,
         "emotion_texts": emotion_texts,
-    }, rights_confirmed=False)
+        **extra_recipe,
+    }, rights_confirmed=False, engine_id=engine)
+    routing = {"engine": engine, **({"model": irodori_model} if irodori_model else {})}
     try:
         finished = await _run_task(
             _workflow_body("speech.tts.synthesize", {
                 "input": {"text": anchor, "voice_id": draft.id},
                 "content_language": languages[0] if languages else "auto",
+                "routing": routing,
             }),
             request, wait=True,
         )
@@ -1227,6 +1271,7 @@ async def _create_voice(
             # 参照はこちらが作った音で、実在の人の声ではない。何を根拠に
             # 複製してよいと判じたかを残す。
             "rights_basis": "synthetic",
+            **extra_recipe,
         }
         session.commit()
         session.refresh(row)

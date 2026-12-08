@@ -7,7 +7,7 @@ Status: 評価中（2026-12-07）。既定の道（Qwen3-TTS・Stable Audio 3 Sm
 | 部品（setup の component / profile） | engine id | task | runtime | 重み（版を固定） |
 |---|---|---|---|---|
 | `sfx-moss` | `audio.moss-sfx` | `audio.sfx.generate`・`audio.ambience.generate` | `sfx-moss-rocm` | `OpenMOSS-Team/MOSS-SoundEffect-v2.0@517659da` |
-| `tts-irodori` | `tts.irodori` | `speech.tts.synthesize` | `tts-irodori-rocm` | `Aratako/Irodori-TTS-v4.1-Small@2b28324d`・`Aratako/Semantic-DACVAE-Japanese-32dim@47376ee2` |
+| `tts-irodori` | `tts.irodori` | `speech.tts.synthesize` | `tts-irodori-rocm` | 既定 `Aratako/Irodori-TTS-600M-v3-VoiceDesign@e863a3a9`（0.10.0 で v4.1-Small から変更。2.2）・`Aratako/Semantic-DACVAE-Japanese-32dim@47376ee2`・tokenizer `llm-jp/llm-jp-3-150m@b112feef`（ファイルだけ）。選べる別の型 `Aratako/Irodori-TTS-v4.1-Small@2b28324d` |
 | profile `hq-audio` | 上の 2 つをまとめて入れる | | | |
 
 - 版の固定は `backend/sonicforge/setup.py` の `MODEL_REVISIONS`。整備（prefetch）は固定した版を取りに行き、違う版の snapshot が返ったら使わない。上流のコードも git の commit で固定する（`MOSS_SFX_SOURCE`・`IRODORI_SOURCE`・`DACVAE_SOURCE`）。
@@ -18,7 +18,7 @@ Status: 評価中（2026-12-07）。既定の道（Qwen3-TTS・Stable Audio 3 Sm
 ### 1.1 engine ごとの決まり
 
 - **MOSS-SoundEffect**: 長さ 0.5〜30 秒（学習の上限。上流は常に 30 秒ぶんを作って切り出すので、短くしても速くならない）。指示文は英語・中国語で学習されている。日本語の指示文は SonicForge の既存の正規化（`prompting.normalize_sfx_prompt`）が英語へ直して渡す。DiT は bf16。上流の `torch.compile` + CUDA Graph は ROCm で確かめていないので既定で切る（`TORCHDYNAMO_DISABLE=1`、`SONICFORGE_MOSS_COMPILE=1` で戻す）。単発の効果音は後ろの無音を落とす（環境音は落とさない）。
-- **Irodori-TTS**: 日本語専用（英語の文は断る）。`input.emotion`（または `style`）に日本語の自然文を書くと声と言い方の注文（caption）になる。英語の注文文（Qwen3 の preset）は渡さない。`voice_id` の声に見本の音があれば、それを参照にして同じ声で読む（Qwen3-TTS で作った声もそのまま使える。感情別の見本があればその感情の見本）。DiT は bf16、codec は CPU の fp32。上流は SilentCipher の透かしを入れるが、SilentCipher を入れていないので透かしは入らない（結果の `watermarked` に出る）。
+- **Irodori-TTS**: 日本語専用（英語の文は断る）。使い方は 2 つで、詳しくは 5 章。`input.emotion`（または `style`）に日本語の自然文を書くと声と言い方の注文（caption）になる。英語の注文文（Qwen3 の preset）は渡さない。`voice_id` の声に見本の音があれば、それを参照にして同じ声で読む（Qwen3-TTS で作った声もそのまま使える。感情別の見本があればその感情の見本）。DiT は bf16、codec は CPU の fp32。上流は SilentCipher の透かしを入れるが、SilentCipher を入れていないので透かしは入らない（結果の `watermarked` に出る）。
 - **gfx1201**: fp32 の大きな matmul（M > 2^19）が黙って壊れる。どちらも推論の重い部分は bf16 で回す。
 
 ## 2. 調べ（公式→コミュニティ、2026-12-07）
@@ -70,3 +70,56 @@ Status: 評価中（2026-12-07）。既定の道（Qwen3-TTS・Stable Audio 3 Sm
 | ACE-Step 1.5 の設定替え（turbo＋LM 1.7B・sft 50 段） | MIT | 未測（20 GB 帯） | 未測 | 未測（sft の重み 4.8 GB は取得済み） | **GPU 待ち**。音の班と同じ VRAM 帯なので、制作が終わってから |
 | MiniMax Music 3 | 独自（商用で画面への表示義務・年商 2,000 万ドル超は別許可・機械生成の表示） | 57 GB | — | — | **見送り**（CUDA 専用・32 GB に載らない・表示義務がゲームの画面に及ぶ） |
 | Stable Audio 3 Medium | Stability Community（gated） | 重み 10.45 GB | — | — | **見送り**（条件の 10 GB を超える） |
+
+## 5. Irodori の 2 つの使い方と型の選定（0.10.0、2026-12-08）
+
+2026-12-08 利用者「Irodori の機能を SonicForge に実装して。説明文、もしくは見本の声で使う方法を実装して、従来と同じ経路で使えることを確認して。モデルのダウンロードを機能ページにつけて」。
+
+### 5.1 型の選定（同じ 9 行・同じ条件・GPU・seed 1234・40 段）
+
+試験の台詞は ChaosHead の 9 行（3 人 × 3 行。`/data1tb/tts-eval/testset/testset.json`）。採点は同じ ASR（Haas-ja）で書き起こし、読み（かな）の文字誤り率（CER）。caption は人物ごとの日本語の説明文。見本は同じ人物の参照音（Qwen3 の今の声）。速さと VRAM は SonicForge の runtime（`tts-irodori-rocm`、torch 2.10・ROCm 7.2.1・bf16、GPU は R9700 で他の作業と共有）で測った。
+
+| 型 | 使い方 | CER（9 行の平均） | 生成の速さ（9 行の合計秒 / 音の合計秒） | VRAM の山（torch） | 重み |
+|---|---|---|---|---|---|
+| v4.1-Small | 説明文だけ | 0.050 | 63.7 / 96.3（0.66） | 1.79 GiB | 2.9 GB |
+| v4.1-Small | 説明文＋見本の声 | 0.045 | 75.7 / 100.6（0.75） | 1.88 GiB | |
+| **VoiceDesign 600M v3（既定）** | 説明文だけ | **0.042** | 66.6 / 96.7（0.69） | 1.51 GiB | 2.3 GB |
+| **VoiceDesign 600M v3（既定）** | 説明文＋見本の声 | **0.039** | 72.7 / 97.2（0.75） | 1.66 GiB | |
+
+- 参考（前回の評価・同じ条件）: VoiceDesign の説明文だけ 0.047、説明文＋見本 0.035。Qwen3 の読み方を変えた比べ A-qwen3kana 0.120、B-qwen3dict 0.051。**同じ seed でも 9 行のうち 7 行は両方の型で CER が同じ**で、差は 2 行（leon 系の 1 行・elena 系の 1 行）の読み違いから出ている。n=9 の差は有意とまでは言えない。
+- **決め方**: 両方の使い方で VoiceDesign が低い（0.042 対 0.050、0.039 対 0.045）。速さは同じ（RTF 0.66〜0.75）、VRAM は VoiceDesign の方が小さく、重みも小さい。「説明文で声を作る」ことに専用の学習をされた型で、見本の声も受けられる（上流の README: text・reference speech・caption の 3 本立て）。**見本の声で読むのに優れる別の型は見つからなかった**ので、部品は 1 つの型（VoiceDesign）だけを取る。v4.1-Small は `routing.model = "v4.1-small"` で選べる（部品は取らないので別に取得が要る）。
+- **ライセンスと版**: どちらも MIT（Hugging Face のカードの license 欄）。VoiceDesign `e863a3a93e652e09afeff3e84823a206a0a60314`、v4.1-Small `2b28324dc263ed5e6638b3cf3dd94c82ead07b4b`、codec `47376ee24834d7a05a48ebabfe3cde29b3c5e214`（MIT）、tokenizer `llm-jp/llm-jp-3-150m@b112feef602fff752e4dac4c30af6a2c2fa41c7a`（Apache-2.0。ファイル 3 つ・約 6.4MB だけ）。上流のコードは MIT で commit `f01c08cd` に固定のまま（VoiceDesign もこの commit で動く）。
+- **取りこぼしていた依存**: VoiceDesign は文と注文文の tokenizer を `llm-jp/llm-jp-3-150m` から名前で読む。取っていないと「huggingface.co に繋げない」で落ちた（実測）。setup が版を固定して tokenizer のファイルだけを取り、worker は名前を固定の写しへ向けて外へ取りに行かない（`HF_HUB_OFFLINE=1`）。
+- 注意: 型を変えたので、0.8.0 で `tts-irodori` を入れた環境は、設定の「更新」で新しい重みを取り直す（部品の指紋に重みの版が入っているため、実行環境ごと作り直しになる）。取っていないまま使うと `model_not_downloaded: ... Open Settings and run Update` と案内して断る。
+
+### 5.2 (a) 説明文で使う
+
+- **読む**: `/addon/v1/agent/generate`（MCP `sonic.generate`）で `routing: {"engine": "tts.irodori"}`、`input.emotion` に日本語の声と言い方の説明（caption）。声（voice_id）も見本も無ければ説明文だけで読む。保存した声に日本語の説明（`recipe.design_instruction`）があれば先頭に付け、`input.emotion` の言い方を後ろに足す（実測で「説明文＋見本」が最良なので、見本があっても説明文は外さない。英語の説明は渡さない）。
+- **説明文から声を作って保存する**: `/addon/v1/agent/voice/create`（MCP `sonic.voice.create`）で `method: "design"`・`engine: "tts.irodori"`・`languages: ["ja"]`・`description`（日本語の説明文）。Qwen3 の design と同じ手順で、(1) 説明文だけから中立の見本を 1 本作る（本文 `sample_text`・`seed` で再現する）、(2) 感情別（`emotions`）の見本は、その見本を参照にして感情の注文文を足して作る、(3) 見本を保存して以後は「説明文＋見本」で読む。保存した声は `engine: "tts.irodori"`（一覧にも出る）で、作った型（`model`）で読み続ける。ChaosHead は各キャラクターの見本の声をこの道で作る。
+
+### 5.3 (b) 見本の声で使う
+
+- **保存した声**: 見本の音を持つ声（Qwen3 で作った声・Irodori で作った声・複製の声）の `voice_id` を渡す。感情別の見本があれば `input.emotion` の言い方でその感情の見本を使う。
+- **見本の音を渡す**: `input.upload_id`（`/addon/v1/uploads` で取り込んだ音）または `input.reference_grant`（ControlDeck の grant）。保存した声より優先。説明文（`input.emotion`）は併用できる。結果の `reference_source` は `request`（渡した見本）か `voice`（保存した声の見本）。
+- **見本の声を保存する**: `voice/create` で `method: "clone"`・`engine: "tts.irodori"`・`rights_confirmed: true`・`upload_id` か `reference_grant`。Irodori は見本の書き起こしを使わないので `reference_text` は要らない（Qwen3 は従来どおり必須）。人の声は使ってよいものだけ。
+
+### 5.4 画面（Forge UI）
+
+- 読み上げ（エキスパートのエンジン）で Irodori を**選べる**（未準備でも無効にしない）。選ぶと「準備が必要」の案内に「ここで入れる」ボタンが出て、押すと部品 `tts-irodori`（実行環境＋重み＋tokenizer の取得）をそのまま入れ、進み具合（ジョブの進捗）をその場に出す。設定の部品の一覧にも従来どおり並ぶ（エキスパート）。効果音の MOSS も同じ案内から入れられる。
+- 声づくり（シート）の「作り方: 言葉で作る」と「複製」のエンジン選択に Irodori が加わった（エキスパート。日本語専用なので言語は日本語に固定される）。読み上げの Irodori には「見本の声（任意）」（音の取り込み）が出る。
+
+### 5.5 従来と同じ経路で使えることの確認（2026-12-08）
+
+隔離した SonicForge（ポート 9148、捨てるデータ置き場。本番の 9140 には触れていない）に、GPU で Irodori を載せて HTTP から通した。
+
+| 確認 | 手順 | 結果 |
+|---|---|---|
+| (a) 説明文で読む | `agent/generate`・`routing.engine=tts.irodori`・`input.emotion`=説明文・seed 1234 | 成功。5.56 秒の音、`model=voicedesign-v3`、caption が反映、読み込み 6.0 秒＋生成 5.3 秒、VRAM の山 1.60 GiB。`speech_check` が付き、similarity 1.0・verdict ok |
+| (a') 説明文から声を作る | `agent/voice/create`・`method=design`・`engine=tts.irodori`・`emotions=[neutral, anger]` | 26 秒で `anchored: true`・`engine: tts.irodori`・感情の見本 2 本を保存 |
+| (a'') その声で読む | `agent/generate`・`voice_id`（中立／`emotion: anger`） | 成功（見本を参照・`reference_source=voice`・caption＝保存した説明文）。中立 similarity 1.0、anger 0.926（「退路」を「パイル」と聞き違え。model の読み違いを検査が見つけている） |
+| (b) 見本の音を渡す | `/uploads` で見本を取り込み → `generate`（`input.upload_id`、説明文なし／あり） | 成功（`reference_source=request`）。説明文なし 0.861・あり 0.889（どちらも「北境」を「北京」と読む。検査が `misread` と判定） |
+| (b') 見本の声を保存して読む | `voice/create`（`method=clone`・`engine=tts.irodori`・書き起こし無し）→ `generate` | 成功（`reference_source=voice`）。similarity 0.861 |
+| 従来の経路 | 同じ SonicForge で engine 指定なしの `generate`（Qwen3-TTS、Ono_Anna） | 成功（既定は変わらない） |
+
+- MCP の `sonic.generate` の `routing.engine = tts.irodori` は、本物の HTTP と同じ入口（`agent/generate`）に同じ形の入力で通っている。入力の形は試験（`tests/test_irodori_voices.py`）でも確かめた。
+- 手順の再現: 隔離の data に `runtime-state/tts-irodori-rocm`（実行環境）と `models/huggingface`（重み）を置き、`SONICFORGE_PORT=9148 SONICFORGE_DATA_DIR=<捨てる場所> .venv/bin/python -m sonicforge serve`。重みの取得は setup と同じ `_prefetch_models`（版固定・ライセンスの記録つき）で行った（VoiceDesign 2.3GB＋codec 0.4GB＋tokenizer 6MB を取得）。部品を実行環境から作り直す setup 全体（約 8GB の実行環境）は、重くなるので走らせていない。

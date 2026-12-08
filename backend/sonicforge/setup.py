@@ -46,8 +46,19 @@ STABLE_AUDIO_SMALL_SFX = "stabilityai/stable-audio-3-small-sfx"
 ACESTEP_DIT = "acestep-v15-turbo"
 ACESTEP_LM = "acestep-5Hz-lm-0.6B"
 MOSS_SFX = "OpenMOSS-Team/MOSS-SoundEffect-v2.0"
-IRODORI_TTS = "Aratako/Irodori-TTS-v4.1-Small"
+# 既定は VoiceDesign（文・見本の声・注文文の 3 本立て）。同じ 9 行・同じ条件で v4.1-Small と
+# 比べ、caption のみ・caption＋見本のどちらも文字誤り率が低く（docs/19 の 2.2）、VRAM も小さい。
+IRODORI_TTS = "Aratako/Irodori-TTS-600M-v3-VoiceDesign"
+# 選べる別の型（部品 tts-irodori は取らない。使うときは別に取得する）。
+IRODORI_SMALL = "Aratako/Irodori-TTS-v4.1-Small"
 IRODORI_CODEC = "Aratako/Semantic-DACVAE-Japanese-32dim"
+# VoiceDesign は文と注文文の符号化に llm-jp-3-150m の tokenizer を使う（v4.1-Small は自分の
+# tokenizer を持つ）。実測 2026-12-08: これを取らないと「huggingface.co に繋げない」で落ちる。
+# 必要なのは tokenizer のファイル（約 6.4MB）だけで、重み（約 0.3GB）は取らない。
+IRODORI_TOKENIZER = "llm-jp/llm-jp-3-150m"
+MODEL_ALLOW_PATTERNS = {
+    IRODORI_TOKENIZER: ["tokenizer.json", "tokenizer_config.json", "special_tokens_map.json"],
+}
 
 # 取得する版を固定するモデル。固定しないと、上流が重みを差し替えた日から黙って
 # 別のモデルになる（音も読みも変わるのに、記録には同じ名前しか残らない）。
@@ -59,7 +70,9 @@ CHECK_ASR = "oboroge0/Haas-ja-v1.0-onnx-quantized"
 MODEL_REVISIONS = {
     CHECK_ASR: "7f5ab0a4b1bf39db78afd6691eeecbc4f9d42e39",
     MOSS_SFX: "517659da401f2702565ddafda9379efc7ccfc6ab",
-    IRODORI_TTS: "2b28324dc263ed5e6638b3cf3dd94c82ead07b4b",
+    IRODORI_TTS: "e863a3a93e652e09afeff3e84823a206a0a60314",
+    IRODORI_SMALL: "2b28324dc263ed5e6638b3cf3dd94c82ead07b4b",
+    IRODORI_TOKENIZER: "b112feef602fff752e4dac4c30af6a2c2fa41c7a",
     IRODORI_CODEC: "47376ee24834d7a05a48ebabfe3cde29b3c5e214",
 }
 # 配布元が名乗るライセンス（Hugging Face のカードの license 欄）。整備の記録と
@@ -68,6 +81,8 @@ MODEL_LICENSES = {
     CHECK_ASR: "apache-2.0",
     MOSS_SFX: "apache-2.0",
     IRODORI_TTS: "mit",
+    IRODORI_SMALL: "mit",
+    IRODORI_TOKENIZER: "apache-2.0",
     IRODORI_CODEC: "mit",
 }
 # 上流のコード。重みと同じく版を固定する。
@@ -367,11 +382,11 @@ def runtime_specs(
                 "tts-irodori",
                 "tts-irodori-rocm",
                 settings.repo_root / "runtimes" / "tts-irodori-rocm" / "requirements.txt",
-                # runtime 約 8GB + 重み 3.5GB。
-                13_000_000_000,
+                # runtime 約 8GB + 重み 2.7GB（VoiceDesign 2.3GB・codec 0.4GB・tokenizer 6MB）。
+                12_000_000_000,
                 extra_install=(AUDIOTOOLS_SOURCE, DACVAE_SOURCE, IRODORI_SOURCE),
                 smoke_imports=("torch", "dacvae", "irodori_tts.inference_runtime"),
-                prefetch_models=(IRODORI_TTS, IRODORI_CODEC),
+                prefetch_models=(IRODORI_TTS, IRODORI_CODEC, IRODORI_TOKENIZER),
             )
         )
     return specs
@@ -606,9 +621,10 @@ async def _prefetch_models(
         "from pathlib import Path\n"
         "from huggingface_hub import snapshot_download\n"
         "out=[]\n"
-        "pins=json.loads(sys.argv[2])\n"
+        "allow=json.loads(sys.argv[2])\n"
+        "pins=json.loads(sys.argv[3])\n"
         "for repo in json.loads(sys.argv[1]):\n"
-        " p=Path(snapshot_download(repo_id=repo,revision=pins.get(repo))).resolve()\n"
+        " p=Path(snapshot_download(repo_id=repo,revision=pins.get(repo),allow_patterns=allow.get(repo))).resolve()\n"
         " out.append({'repo':repo,'snapshot':str(p),'revision':p.name})\n"
         "print(json.dumps(out))"
     )
@@ -623,6 +639,7 @@ async def _prefetch_models(
             "-c",
             code,
             json.dumps(list(spec.prefetch_models)),
+            json.dumps({r: MODEL_ALLOW_PATTERNS[r] for r in spec.prefetch_models if r in MODEL_ALLOW_PATTERNS}),
             json.dumps(pins),
         ],
         env=env,

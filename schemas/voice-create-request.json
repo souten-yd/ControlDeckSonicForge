@@ -106,6 +106,18 @@
       "minimum": 0,
       "maximum": 2147483647,
       "description": "method が design のとき、声を決める乱数。省略すると既定値を使う。\n\n注文文（description）と本文（sample_text）と seed の三つが揃えば、**同じ声がバイト単位で再現する**（実測: 同条件で 2 回作り sha256 が一致）。三つは sonic.voice.list に載るので、見本の音が失われても同じ声に戻せる。\n\n別の声が欲しいだけなら seed を変えるのが最も手軽である。注文文を書き換えるより、狙った声質を保ったまま人物だけを振れる。"
+    },
+    "engine": {
+      "enum": [
+        "tts.qwen3",
+        "tts.irodori"
+      ],
+      "description": "この声を読む engine。省略すると tts.qwen3（従来どおり）。tts.irodori は日本語専用で design（日本語の説明文だけから声を作る）と clone（見本の音。書き起こしは要らない）だけ使える（部品 tts-irodori が要る）。languages は [\"ja\"] にする。作った声は以後その engine で読む。"
+    },
+    "model": {
+      "type": "string",
+      "maxLength": 240,
+      "description": "engine が tts.irodori のときの型。省略すると voicedesign-v3（既定）。v4.1-small も選べる（別に取得が要る）。声は作った型で読み続ける。"
     }
   },
   "description": "キャラクターの声を作る。返る voice_id を sonic.generate の input.voice_id に渡すと、以後その声で喋る。\n\ndesign で作った声は、その場で喋らせた見本を参照として保存し、以降はその見本からの複製で再生する。design の identity は **注文文と本文と seed の三つ** で決まり、どれか一つでも変われば別人になる（実測: 注文文と seed を固定して本文だけ変えると MFCC 平均の余弦が最小 0.695 まで落ちた。1 回の呼び出しに batch でまとめても 0.703 で変わらない）。だから design は一度だけ・一本だけ呼び、以後は複製で回す。\n\n三つを揃えれば声は再現する（実測: sha256 が一致）。三つとも sonic.voice.list に載るので、同じキャラクターを作り直せる。逆に、別の声が欲しいだけなら seed を変えれば済む。\n\n感情も見本で決まる。design のときは identity の見本から感情別の見本を複製で作り、喋らせるときに sonic.generate の input.emotion で選ぶ。最も自然だったのは見本と台詞の感情を揃えたときで、食い違わせると抑揚が崩れた。\n\npreset の声は見本を持たず、言い方を自然文で指定できる。どちらの形かはsonic.voice.list の supports_emotion と emotion_choices で分かる。"

@@ -46,7 +46,8 @@ FAILURE_MESSAGE_CHARS = 4000
 MUSIC_MINIMUM_VRAM_BYTES = 8 * 1024**3
 
 # 高品質の engine が GPU に要る量（測り方は docs/19-hq-audio-models.md）。
-# Irodori はまだ GPU で測っていない仮の値。
+# Irodori: 2026-12-08 の実測で torch の割り当ての山は 1.5〜1.9 GiB（9 行・bf16）。
+# process 全体（キャッシュ・codec を含む）は測っていないので、余裕を見て 4 GiB のままにする。
 IRODORI_PEAK_BYTES = 4 * 1024**3
 # MOSS は 2026-12-07 の実測で、VAE の復号の途中に process 全体で 16.5 GB を
 # 握っていた（rocm-smi）。復号の畳み込みは MIOpen が最大 2.58 GB の作業域を
@@ -269,13 +270,22 @@ class JobManager:
             # 決まっているので、それに引きずられると、MCP から作った声が既定の
             # engine に回されて「その engine では作れない声だ」と断られる。
             voice_engine = None
+            voice_model = None
             voice_id = (request.get("input") or {}).get("voice_id")
             if isinstance(voice_id, str) and voice_id.startswith("voice:"):
                 voice = session.get(Voice, voice_id)
                 if voice is not None:
                     voice_engine = voice.engine_id
+                    # Irodori で作った声は、作った型で読む（型が変わると声が変わる）。
+                    voice_model = (voice.recipe or {}).get("irodori_model")
             engine = routing.get("engine") or voice_engine or selected["engine_id"]
             routing["engine"] = engine
+            if (
+                engine == tts_models.IRODORI_ENGINE
+                and not routing.get("model")
+                and voice_model
+            ):
+                routing["model"] = voice_model
             if engine == tts_models.GPT_SOVITS_ENGINE:
                 model_id = routing.get("model") or selected["gpt_sovits_model_id"]
                 routing["model"] = model_id

@@ -7,7 +7,7 @@ import {
 import { api, encodeId, type Job, type TtsPreferences, type TtsSample, type Voice } from "./api";
 import { AudioInput, emptySlot, type AudioSlot } from "./AudioInput";
 import { uploadAudio } from "./audio";
-import { BUILT_IN_SPEAKERS, GPT_SOVITS_ENGINE, QWEN_ENGINE } from "./constants";
+import { BUILT_IN_SPEAKERS, GPT_SOVITS_ENGINE, IRODORI_COMPONENT, IRODORI_ENGINE, QWEN_ENGINE } from "./constants";
 import { speakForm } from "./forms";
 import { SetupGate } from "./shared";
 import { app, loadTts, loadVoices } from "./state";
@@ -35,6 +35,7 @@ export function VoiceSheet() {
   const expert = useExpert();
   const samples = app.use((state) => state.ttsSamples);
   const gptInstalled = app.use((state) => state.models?.tasks.find((item) => item.task === "speech.tts.synthesize")?.engines?.find((item) => item.id === GPT_SOVITS_ENGINE)?.installed ?? false);
+  const irodoriInstalled = app.use((state) => state.models?.tasks.find((item) => item.task === "speech.tts.synthesize")?.engines?.find((item) => item.id === IRODORI_ENGINE)?.installed ?? false);
   const [method, setMethod] = useState<VoiceMethod>("built-in");
   const [name, setName] = useState("");
   const [languages, setLanguages] = useState<string[]>(["ja", "en"]);
@@ -113,15 +114,21 @@ export function VoiceSheet() {
       recipe.design_instruction = instruction.trim();
       // seed は空なら送らない。既定値を置くのはサーバー側の仕事で、ここで 0 を送ると「0 を指定した」ことになる。
       if (expert && seed.trim()) recipe.seed = Number(seed);
-      body = { name: title, source_type: "design", languages, engine_id: null, recipe, rights_confirmed: false };
+      // Irodori は日本語専用。説明文（日本語）から見本を作って保存する（サーバー側で作る）。
+      const useIrodori = expert && engine === IRODORI_ENGINE;
+      body = { name: title, source_type: "design", languages: useIrodori ? ["ja"] : languages, engine_id: useIrodori ? IRODORI_ENGINE : null, recipe, rights_confirmed: false };
     } else if (method === "clone") {
       if (!reference.uploadId) { setError(t("voice.needReference")); return; }
       if (!rights) { setError(t("voice.needRights")); return; }
       recipe.reference_upload = reference.uploadId;
       recipe.reference_text = transcript.trim();
       const useGpt = expert && engine === GPT_SOVITS_ENGINE;
+      const useIrodori = expert && engine === IRODORI_ENGINE;
       if (useGpt && !transcript.trim()) { setError(t("voice.needTranscript")); return; }
-      body = { name: title, source_type: "clone", languages, engine_id: useGpt ? GPT_SOVITS_ENGINE : null, recipe, rights_confirmed: true };
+      body = {
+        name: title, source_type: "clone", languages: useIrodori ? ["ja"] : languages,
+        engine_id: useGpt ? GPT_SOVITS_ENGINE : useIrodori ? IRODORI_ENGINE : null, recipe, rights_confirmed: true,
+      };
     } else {
       if (!sample) { setError(t("voice.needSample")); return; }
       if (!sample.installed_voice_id && !rights) { setError(t("voice.needTerms")); return; }
@@ -191,6 +198,11 @@ export function VoiceSheet() {
       )}
       {method === "design" && (
         <ExpertOnly>
+          <Field label={t("speak.engine")} hint={t("voice.designEngineHint")}>
+            <Chips label={t("speak.engine")} value={engine} onChange={setEngine}
+              choices={[{ value: QWEN_ENGINE, label: t("engine.qwen") }, { value: IRODORI_ENGINE, label: irodoriInstalled ? t("engine.irodori") : t("engine.irodoriMissing") }]} />
+          </Field>
+          {engine === IRODORI_ENGINE && <SetupGate capability="speech.tts.synthesize" component={IRODORI_COMPONENT} />}
           <Field label={t("adv.seed")} htmlFor="voice-seed" hint={t("voice.seedHint")}>
             <TextInput id="voice-seed" inputMode="numeric" value={seed} placeholder={t("adv.unset")} onChange={(event) => setSeed(event.target.value.replace(/[^0-9]/g, "").slice(0, 10))} />
           </Field>
@@ -207,7 +219,7 @@ export function VoiceSheet() {
           <ExpertOnly>
             <Field label={t("speak.engine")} hint={t("voice.cloneEngineHint")}>
               <Chips label={t("speak.engine")} value={engine} onChange={setEngine}
-                choices={[{ value: QWEN_ENGINE, label: t("engine.qwen") }, { value: GPT_SOVITS_ENGINE, label: gptInstalled ? t("engine.gptSovits") : t("engine.gptSovitsMissing"), disabled: !gptInstalled }]} />
+                choices={[{ value: QWEN_ENGINE, label: t("engine.qwen") }, { value: GPT_SOVITS_ENGINE, label: gptInstalled ? t("engine.gptSovits") : t("engine.gptSovitsMissing"), disabled: !gptInstalled }, { value: IRODORI_ENGINE, label: irodoriInstalled ? t("engine.irodori") : t("engine.irodoriMissing") }]} />
             </Field>
           </ExpertOnly>
           <Checkbox checked={rights} onChange={setRights}>{t("voice.rights")}</Checkbox>
@@ -326,7 +338,7 @@ export function VoicesPanel({ onUse }: { onUse: () => void }) {
               <ListItem key={voice.id} title={voice.name}
                 sub={<>
                   {t(`voice.kind.${voice.source_type}`)} · {(voice.languages || []).map((id) => (id === "ja" || id === "en" ? t(`language.${id}`) : id)).join(" / ")}
-                  {expert && voice.engine_id ? ` · ${voice.engine_id === GPT_SOVITS_ENGINE ? "GPT-SoVITS" : "Qwen3-TTS"}` : ""}
+                  {expert && voice.engine_id ? ` · ${voice.engine_id === GPT_SOVITS_ENGINE ? "GPT-SoVITS" : voice.engine_id === IRODORI_ENGINE ? "Irodori" : "Qwen3-TTS"}` : ""}
                 </>}
                 side={<>
                   <Button size="sm" icon="speak" data-use-voice={voice.id} onClick={() => use(voice)}>{t("voice.use")}</Button>

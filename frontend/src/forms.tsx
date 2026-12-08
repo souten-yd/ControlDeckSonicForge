@@ -6,7 +6,7 @@ import {
 import { api, commonParts, defaultCommon, type CommonOptions, type TtsPreferences } from "./api";
 import { AudioInput, emptySlot, type AudioSlot } from "./AudioInput";
 import {
-  BUILT_IN_SPEAKERS, GPT_SOVITS_ENGINE, IRODORI_ENGINE, LANGUAGES, LYRIC_PRESETS, MOSS_MAX_SEC, MOSS_MIN_SEC, MOSS_SFX_COMPONENT, MOSS_SFX_ENGINE,
+  BUILT_IN_SPEAKERS, GPT_SOVITS_ENGINE, IRODORI_COMPONENT, IRODORI_ENGINE, LANGUAGES, LYRIC_PRESETS, MOSS_MAX_SEC, MOSS_MIN_SEC, MOSS_SFX_COMPONENT, MOSS_SFX_ENGINE,
   MUSIC_MAX_SEC, MUSIC_MIN_SEC, MUSIC_MOODS, QWEN_ENGINE, STABLE_AUDIO_SFX_ENGINE,
   SFX_KINDS, SFX_MAX_SEC, SFX_MIN_SEC, SPEECH_STYLES, VOCAL_LANGUAGES, type PurposeId,
 } from "./constants";
@@ -68,13 +68,14 @@ export function SpeakForm() {
   const gptInstalled = app.use((state) => state.models?.tasks.find((item) => item.task === "speech.tts.synthesize")?.engines?.find((item) => item.id === GPT_SOVITS_ENGINE)?.installed ?? false);
   const irodoriInstalled = app.use((state) => state.models?.tasks.find((item) => item.task === "speech.tts.synthesize")?.engines?.find((item) => item.id === IRODORI_ENGINE)?.installed ?? false);
   const expert = useExpert();
-  const gated = useGated("speech.tts.synthesize");
   const [error, setError] = useState<unknown>(null);
+  const [reference, setReference] = useState<AudioSlot>(emptySlot());
   const voice = voices.find((item) => item.id === form.voiceId) ?? null;
   // 声を選んでいれば、その声を作ったエンジンで話す。選んでいなければ既定のエンジン。
   const engine = voice?.engine_id || tts?.engine_id || QWEN_ENGINE;
   const gpt = engine === GPT_SOVITS_ENGINE;
   const irodori = engine === IRODORI_ENGINE;
+  const gated = useGated("speech.tts.synthesize", irodori ? IRODORI_COMPONENT : undefined);
 
   const submit = async () => {
     setError(null);
@@ -87,7 +88,11 @@ export function SpeakForm() {
     const preset = SPEECH_STYLES.find((item) => item.id === form.style) ?? SPEECH_STYLES[0];
     const instruction = (expert ? form.styleInstruction.trim() : "") || (irodori ? "" : preset.instruction);
     // Irodori は日本語の自然文を caption として読む（英語の preset は効かない）。input.style は送らない。
-    if (irodori) { if (instruction) input.emotion = instruction; }
+    if (irodori) {
+      if (instruction) input.emotion = instruction;
+      // 見本の音を渡すと、保存した声より優先してその声で読む（書き起こしは要らない）。
+      if (expert && reference.uploadId) input.upload_id = reference.uploadId;
+    }
     else if (!gpt && instruction) input.style = { preset: preset.id, instruction };
     // 辞書と検査は、触ったときだけ送る（既定は共通の辞書だけ・auto。サーバーの既定と同じ）。
     if (expert && form.readingDictionaries.length) input.reading_dictionaries = form.readingDictionaries;
@@ -102,7 +107,7 @@ export function SpeakForm() {
 
   return (
     <CreateLayout purpose="speak" onSubmit={submit} submitLabel={t("speak.submit")} disabled={gated} error={error}>
-      <SetupGate capability="speech.tts.synthesize" />
+      <SetupGate capability="speech.tts.synthesize" component={irodori ? IRODORI_COMPONENT : undefined} />
       <Field label={t("speak.text")} htmlFor="speak-text">
         <TextArea id="speak-text" rows={5} maxLength={8000} value={form.text} placeholder={t("speak.textPlaceholder")}
           onChange={(event) => speakForm.set({ text: event.target.value })} />
@@ -131,13 +136,18 @@ export function SpeakForm() {
             choices={[
               { value: QWEN_ENGINE, label: t("engine.qwen") },
               { value: GPT_SOVITS_ENGINE, label: gptInstalled ? t("engine.gptSovits") : t("engine.gptSovitsMissing"), disabled: !gptInstalled && engine !== GPT_SOVITS_ENGINE },
-              { value: IRODORI_ENGINE, label: irodoriInstalled ? t("engine.irodori") : t("engine.irodoriMissing"), disabled: !irodoriInstalled && engine !== IRODORI_ENGINE },
+              { value: IRODORI_ENGINE, label: irodoriInstalled ? t("engine.irodori") : t("engine.irodoriMissing") },
             ]} />
         </Field>
         {!gpt && (
           <Field label={irodori ? t("speak.emotion") : t("speak.styleInstruction")} htmlFor="speak-instruction" hint={irodori ? t("speak.emotionHint") : t("speak.styleInstructionHint")}>
             <TextArea id="speak-instruction" rows={2} maxLength={600} value={form.styleInstruction} placeholder={irodori ? t("speak.emotionPlaceholder") : t("speak.styleInstructionPlaceholder")}
               onChange={(event) => speakForm.set({ styleInstruction: event.target.value })} />
+          </Field>
+        )}
+        {irodori && (
+          <Field label={t("speak.irodoriReference")} hint={t("speak.irodoriReferenceHint")}>
+            <AudioInput value={reference} onChange={setReference} />
           </Field>
         )}
         {!gpt && !irodori && !voice && (

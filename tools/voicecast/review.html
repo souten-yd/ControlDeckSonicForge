@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root{--bg:#14161a;--card:#1d2026;--line:#2c3038;--fg:#e8eaee;--mut:#9aa1ad;--acc:#e0a447;--ok:#5bb36b;--img:#4f8fd8;--voi:#c875c4}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,"Hiragino Sans","Noto Sans JP",sans-serif}
+header{position:sticky;top:0;z-index:5;background:#14161af2;border-bottom:1px solid var(--line);padding:10px 12px}
+h1{font-size:16px;margin:0 0 6px}.bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.stat{color:var(--mut);font-size:13px;margin-left:auto}
+button,select,input,textarea{font:inherit;color:var(--fg);background:#262a32;border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+button{cursor:pointer}button.pri{background:var(--acc);color:#1a1205;border-color:var(--acc);font-weight:600}
+main{max-width:980px;margin:0 auto;padding:10px;display:grid;gap:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;display:grid;grid-template-columns:132px 1fr;gap:12px}
+.card.fx-ok{border-color:#2f5a37}.card.fx-image{border-color:var(--img)}.card.fx-voice{border-color:var(--voi)}.card.fx-either{border-color:var(--acc)}
+.pic{width:132px;height:132px;background:#0d0f12;border-radius:8px;display:flex;align-items:flex-end;justify-content:center;overflow:hidden;cursor:zoom-in;color:var(--mut);font-size:12px}
+.pic img{max-width:100%;max-height:100%}
+.nm{font-weight:700;font-size:16px}.sub{color:var(--mut);font-size:13px}
+.look{font-size:13px;margin:4px 0}.vh{font-size:13px;margin:4px 0;color:#d9c7f0}
+.plays{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.plays button{font-size:13px;padding:4px 8px}.plays button.on{background:var(--voi);color:#fff}
+.ctl{grid-column:1/-1;border-top:1px solid var(--line);padding-top:4px}.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px}.lab{font-size:12px;color:var(--mut);width:44px;flex:none}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;border-radius:0;padding:5px 10px;background:#262a32}.seg button+button{border-left:1px solid var(--line)}
+.seg button.sel{background:#3a4250;color:#fff;font-weight:700}
+.seg.fix button.sel[data-v=ok]{background:var(--ok)}.seg.fix button.sel[data-v=image]{background:var(--img)}.seg.fix button.sel[data-v=voice]{background:var(--voi)}.seg.fix button.sel[data-v=either]{background:var(--acc);color:#1a1205}
+input.age{width:70px}textarea{width:100%;min-height:34px;font-size:13px}
+.diff{font-size:12px;color:var(--acc)}
+#zoom{position:fixed;inset:0;background:#000d;display:none;align-items:center;justify-content:center;z-index:9}#zoom img{max-width:94vw;max-height:90vh}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#333;padding:8px 14px;border-radius:8px;display:none;z-index:10}
+@media(max-width:560px){.card{grid-template-columns:96px 1fr}.pic{width:96px;height:96px}}
+</style></head><body>
+<header><h1 id="ttl">__TITLE__</h1>
+<div class="bar">
+<select id="flt"><option value="all">全員</option><option value="voiced" selected>声のある人</option><option value="todo">まだ見ていない</option><option value="marked">直す印あり</option><option value="ok">一致</option></select>
+<select id="grp"><option value="">全グループ</option></select>
+<button class="pri" id="save">保存して渡す</button><button id="dl">JSON を落とす</button>
+<span class="stat" id="stat"></span></div>
+<div class="sub" style="margin-top:4px">性別・年齢は声の説明から入れてあります。立ち絵に合わせたい値に直し、「直す方」を選んでください。画像＝立ち絵を値に合わせて描き直す、声＝声を値に合わせて作り直す。</div>
+</header>
+<main id="list"></main>
+<div id="zoom"><img alt=""></div><div id="toast"></div>
+<audio id="au" preload="none"></audio>
+<script>
+let D=[],KEY='voicecast-review-v1',S={};
+const G=['男','女','中性','人外・不明'],FX=[['ok','一致'],['image','画像'],['voice','声'],['either','どちらか']];
+const $=s=>document.querySelector(s),au=$('#au');let playing=null;
+function esc(t){return String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function st(x){return S[x.id]||(S[x.id]={gender:x.voiceGender==='?'?'人外・不明':x.voiceGender,age:x.voiceAge??'',fix:'',note:''})}
+function persist(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}stat()}
+function stat(){const seen=D.filter(x=>S[x.id]&&S[x.id].fix).length,mk=D.filter(x=>S[x.id]&&['image','voice','either'].includes(S[x.id].fix)).length;$('#stat').textContent=`見た ${seen}/${D.length}・直す ${mk}`}
+function seg(cls,opts,val,on){const d=document.createElement('span');d.className='seg '+cls;for(const o of opts){const [v,l]=Array.isArray(o)?o:[o,o];const b=document.createElement('button');b.dataset.v=v;b.textContent=l;if(v===val)b.classList.add('sel');b.onclick=()=>{d.querySelectorAll('button').forEach(e=>e.classList.toggle('sel',e===b));on(v)};d.append(b)}return d}
+function play(btn,src){if(playing===btn){au.pause();btn.classList.remove('on');playing=null;return}if(playing)playing.classList.remove('on');au.src=src;au.play();btn.classList.add('on');playing=btn;au.onended=()=>{btn.classList.remove('on');playing=null}}
+function card(x){const s=st(x),c=document.createElement('div');c.className='card'+(s.fix?' fx-'+s.fix:'');
+const pic=document.createElement('div');pic.className='pic';
+if(x.img){pic.innerHTML=`<img loading="lazy" src="${esc(x.img)}" alt="">`;pic.onclick=()=>{$('#zoom img').src=x.img;$('#zoom').style.display='flex'}}else{pic.textContent='立ち絵なし';pic.style.cursor='default'}
+const b=document.createElement('div');
+b.innerHTML=`<div class="nm">${esc(x.name)} <span class="sub">${esc(x.id)}</span></div><div class="sub">${[x.group,x.role].filter(Boolean).map(esc).join('・')}${x.profileAge?'・設定の年齢 '+esc(x.profileAge):''}</div>`+(x.look?`<div class="look">見た目: ${esc(x.look)}</div>`:'')+(x.voiced?`<div class="vh">声: ${esc(x.voiceHead)}</div>`:'<div class="vh">声なし</div>');
+if(x.voiced){const p=document.createElement('div');p.className='plays';const r=document.createElement('button');r.textContent='▶ 見本';r.title=x.refText;r.onclick=()=>play(r,x.ref);p.append(r);x.lines.forEach(l=>{const q=document.createElement('button');q.textContent='▶ '+(l.t.length>14?l.t.slice(0,14)+'…':l.t);q.title=l.t;q.onclick=()=>play(q,l.a);p.append(q)});b.append(p)}
+const diff=document.createElement('div');diff.className='diff';
+const upd=()=>{const ch=[];if(x.voiced&&s.gender!==(x.voiceGender==='?'?'人外・不明':x.voiceGender))ch.push('性別が声と違う');if(x.voiced&&x.voiceAge!=null&&s.age!==''&&Math.abs(+s.age-x.voiceAge)>=10)ch.push('年齢が声と10歳以上違う');diff.textContent=ch.join('・')};
+const r1=document.createElement('div');r1.className='row';r1.innerHTML='<span class="lab">性別</span>';r1.append(seg('',G,s.gender,v=>{s.gender=v;upd();persist()}));
+const r2=document.createElement('div');r2.className='row';r2.innerHTML='<span class="lab">年齢</span>';const ai=document.createElement('input');ai.className='age';ai.type='number';ai.min=0;ai.max=200;ai.value=s.age;ai.oninput=()=>{s.age=ai.value===''?'':+ai.value;upd();persist()};r2.append(ai);
+for(const [l,v] of [['子',10],['10代',16],['20代',25],['30代',35],['40代',45],['50代',55],['老',70]]){const q=document.createElement('button');q.textContent=l;q.style.padding='4px 6px';q.style.fontSize='13px';q.onclick=()=>{ai.value=v;ai.oninput()};r2.append(q)}
+const r3=document.createElement('div');r3.className='row';r3.innerHTML='<span class="lab">直す方</span>';r3.append(seg('fix',FX,s.fix,v=>{s.fix=v;c.className='card fx-'+v;persist()}));
+const nt=document.createElement('textarea');nt.placeholder='メモ（例: 立ち絵は少女に見える／声をもっと低く）';nt.value=s.note;nt.oninput=()=>{s.note=nt.value;persist()};
+const ctl=document.createElement('div');ctl.className='ctl';ctl.append(r1,r2,diff,r3,nt);upd();c.append(pic,b,ctl);return c}
+function render(){const f=$('#flt').value,g=$('#grp').value,L=$('#list');L.innerHTML='';for(const x of D){const s=S[x.id];if(g&&x.group!==g)continue;if(f==='voiced'&&!x.voiced)continue;if(f==='todo'&&s&&s.fix)continue;if(f==='marked'&&!(s&&['image','voice','either'].includes(s.fix)))continue;if(f==='ok'&&!(s&&s.fix==='ok'))continue;L.append(card(x))}stat()}
+function payload(){return{version:1,savedAt:new Date().toISOString(),items:D.filter(x=>S[x.id]&&S[x.id].fix).map(x=>{const s=S[x.id];return{id:x.id,name:x.name,group:x.group,gender:s.gender,age:s.age===''?null:+s.age,fix:s.fix,note:s.note,voiceGender:x.voiceGender,voiceAge:x.voiceAge,profileAge:x.profileAge}})}}
+function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',2600)}
+function download(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(payload(),null,1)],{type:'application/json'}));a.download='voicecast-review.json';a.click()}
+$('#save').onclick=async()=>{const p=payload();if(!p.items.length)return toast('まだ「直す方」を選んだ人がいません');try{const r=await fetch('save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});if(!r.ok)throw new Error(r.status);const j=await r.json();toast(`保存しました（${p.items.length} 人・${j.file}）`)}catch(e){toast('保存に失敗。「JSON を落とす」を使ってください')}};
+$('#dl').onclick=download;
+$('#zoom').onclick=()=>$('#zoom').style.display='none';$('#flt').onchange=render;$('#grp').onchange=render;
+fetch('data.json').then(r=>r.json()).then(d=>{D=d.items;KEY='voicecast-review-v1:'+(d.title||'');document.title=d.title||document.title;$('#ttl').textContent=d.title||'';try{S=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){S={}}
+for(const g of [...new Set(D.map(x=>x.group).filter(Boolean))]){const o=document.createElement('option');o.textContent=g;$('#grp').append(o)}render()});
+</script></body></html>

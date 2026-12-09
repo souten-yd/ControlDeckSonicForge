@@ -41,6 +41,7 @@ from .workers import (
 )
 from . import uploads
 from . import voice_catalog
+from . import voice_cast
 from . import setup as setup_service
 from . import tts_models
 from . import tts_samples
@@ -885,6 +886,189 @@ async def workflow_audio(request: Request): return await _workflow_submit("audio
 async def workflow_music(request: Request): return await _workflow_submit("music.generate", request)
 @app.post("/addon/v1/agent/capabilities")
 async def agent_capabilities(): return await capabilities()
+
+
+# ---------------------------------------------------------------- 人物の声づくり（voicecast）
+# docs/voicecast.md。説明文 → 見本の声の候補 → 採点 → 声の登録、と、台詞の読み上げ → ASR の関門を
+# 1 回の呼び出しで回す。判定は voice_cast.py に 1 つだけある（tools/voicecast も同じものを使う）。
+# 1 回で 1 人物（design/preset/cast）か最大 VOICE_CAST_MAX_LINES 行（synth）。長い仕事を
+# 途中から再開できる形に刻むのは呼び出し側（tools/voicecast）の役目である。
+VOICE_CAST_STAGES = frozenset({"design", "preset", "synth", "cast"})
+VOICE_CAST_MAX_LINES = 50
+VOICE_CAST_MAX_CANDIDATES = 6
+VOICE_CAST_MAX_ATTEMPTS = 6
+_CAST_SEEDS = (1101, 2202, 3303, 4404, 5505, 6606)
+
+
+def _cast_invalid(message: str, code: str = "invalid_voice_cast") -> HTTPException:
+    return HTTPException(status_code=422, detail={"code": code, "message": message})
+
+
+def _cast_character(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise _cast_invalid("character は {id, caption, ref_text} の object です")
+    ident = str(value.get("id") or "").strip()
+    caption = str(value.get("caption") or "").strip()
+    ref_text = str(value.get("ref_text") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", ident):
+        raise _cast_invalid("character.id は英数字・_ . - の 1〜64 文字です")
+    if not caption or not ref_text:
+        raise _cast_invalid("character.caption と character.ref_text は必須です")
+    if not re.search(r"[぀-ヿ㐀-鿿]", caption + ref_text):
+        raise _cast_invalid("Irodori は日本語専用です。caption と ref_text は日本語で書いてください", "unsupported_language")
+    return {**value, "id": ident, "caption": caption[:1000], "ref_text": ref_text[:400]}
+
+
+def _asset_file(asset_id: str) -> Path:
+    with session_factory() as session:
+        asset = session.get(Asset, asset_id)
+        relative = asset.relative_path if asset is not None else None
+    if not relative:
+        raise HTTPException(status_code=404, detail={"code": "asset_not_found", "message": asset_id})
+    return (settings.data_dir / relative).resolve()
+
+
+def _cast_measure(path: Path) -> tuple[dict[str, float], float | None, float]:
+    samples, rate = voice_cast.read_wav(path)
+    return voice_cast.measure(samples, rate), voice_cast.f0_median(samples, rate), voice_cast.spoken_sec(samples, rate)
+
+
+def _cast_error(finished: dict[str, Any]) -> dict[str, str]:
+    error = finished.get("error") or {}
+    return {"code": str(error.get("code") or "job_failed"), "message": str(error.get("message") or "")[:300]}
+
+
+async def _cast_design(request: Request, character: dict[str, Any], count: int, seeds: list[int]) -> list[dict[str, Any]]:
+    """caption だけで見本の声の候補を seed 違いで作り、測って採点行にする。"""
+    rows: list[dict[str, Any]] = []
+    async with keep_engines_warm():
+        for index, seed in enumerate(seeds[:count]):
+            body = _workflow_body("speech.tts.synthesize", {
+                "input": {"text": character["ref_text"], "emotion": character["caption"], "speech_check": "report"},
+                "content_language": "ja", "quality": "quality", "seed": seed,
+                "routing": {"engine": tts_models.IRODORI_ENGINE},
+            })
+            finished = await _run_task(body, request, wait=True)
+            if finished.get("state") != "succeeded" or not finished.get("asset_id"):
+                rows.append({"index": index + 1, "seed": seed, "status": "failed", "error": _cast_error(finished)})
+                continue
+            path = _asset_file(str(finished["asset_id"]))
+            measured, f0, _ = await asyncio.to_thread(_cast_measure, path)
+            check = (finished.get("result") or {}).get("speech_check")
+            row = voice_cast.candidate_row(f"cand-{index + 1}.wav", measured, f0, character["caption"], check)
+            rows.append({**row, "index": index + 1, "seed": seed, "status": "ok", "asset_id": finished["asset_id"],
+                         "job_id": finished.get("job_id")})
+    return rows
+
+
+async def _cast_preset(character: dict[str, Any], asset_id: str, voice_name: str, seed: int | None) -> dict[str, Any]:
+    """選んだ見本の音を SonicForge の声（clone・Irodori）に登録し、人物のプリセットを返す。"""
+    source = _asset_file(asset_id)
+    stored = await _store_voice_reference(source)
+    row = _save_voice(voice_name, "clone", ["ja"], {
+        "method": "clone", "reference_audio": stored, "reference_text": character["ref_text"],
+        "rights_basis": "synthetic_voicecast", "origin": "voicecast",
+    }, rights_confirmed=True, engine_id=tts_models.IRODORI_ENGINE)
+    return voice_cast.preset_record(character, voice_id=row.id, voice_name=voice_name,
+                                    reference_audio=stored, seed=seed)
+
+
+async def _cast_synth(request: Request, value: dict[str, Any]) -> list[dict[str, Any]]:
+    voice_id = str(value.get("voice_id") or "")
+    with session_factory() as session:
+        if not voice_id.startswith("voice:") or session.get(Voice, voice_id) is None:
+            raise _cast_invalid("voice_id が見つかりません", "voice_not_found")
+    lines = value.get("lines")
+    if not isinstance(lines, list) or not 0 < len(lines) <= VOICE_CAST_MAX_LINES:
+        raise _cast_invalid(f"lines は 1〜{VOICE_CAST_MAX_LINES} 行の配列です")
+    attempts = value.get("attempts", 3)
+    if not isinstance(attempts, int) or isinstance(attempts, bool) or not 1 <= attempts <= VOICE_CAST_MAX_ATTEMPTS:
+        raise _cast_invalid(f"attempts は 1〜{VOICE_CAST_MAX_ATTEMPTS} です")
+    gate = value.get("gate") or {}
+    if not isinstance(gate, dict) or any(k not in voice_cast.GATE or not isinstance(v, (int, float)) for k, v in gate.items()):
+        raise _cast_invalid("gate は " + " / ".join(voice_cast.GATE) + " の数値だけです")
+    dictionaries = value.get("reading_dictionaries")
+    results: list[dict[str, Any]] = []
+    async with keep_engines_warm():
+        for item in lines:
+            if not isinstance(item, dict) or not str(item.get("key") or "") or not str(item.get("text") or "").strip():
+                raise _cast_invalid("lines の各行は {key, text} です")
+            text = str(item["text"]).strip()
+            best: dict[str, Any] | None = None
+            tries: list[dict[str, Any]] = []
+            for attempt in range(attempts):
+                spoken = voice_cast.punctuation_variant(text, attempt)
+                body = _workflow_body("speech.tts.synthesize", {
+                    "input": {"text": spoken, "voice_id": voice_id, "speech_check": "report",
+                              **({"reading_dictionaries": dictionaries} if dictionaries else {})},
+                    "content_language": "ja", "quality": "quality",
+                    "seed": (int(item.get("seed") or 0) + 7919 * attempt) % 2147483647 if item.get("seed") is not None else None,
+                })
+                finished = await _run_task(body, request, wait=True)
+                if finished.get("state") != "succeeded" or not finished.get("asset_id"):
+                    tries.append({"attempt": attempt + 1, "tts_text": spoken, "status": "error", "error": _cast_error(finished)})
+                    continue
+                _, _, sec = await asyncio.to_thread(_cast_measure, _asset_file(str(finished["asset_id"])))
+                verdict = voice_cast.line_gate((finished.get("result") or {}).get("speech_check"), sec, gate)
+                record = {"attempt": attempt + 1, "tts_text": spoken, "asset_id": finished["asset_id"], "spoken_sec": round(sec, 2), **verdict}
+                tries.append(record)
+                if voice_cast.better(record, best):
+                    best = record
+                # 検査が無いなら作り直しても判定できない。通ったら（誤り率が十分低ければ）そこで止める。
+                if record["status"] == "unchecked" or (record["status"] == "ok" and record.get("cer", 0) <= 0.1):
+                    break
+            entry: dict[str, Any] = {"key": str(item["key"]), "text": text, "attempts": tries}
+            if best is None:
+                entry["status"] = "error"
+            else:
+                entry.update(status=best["status"], asset_id=best["asset_id"], tts_text=best["tts_text"],
+                             **{k: best[k] for k in ("cer", "added_ratio", "len_ratio", "asr_text", "reason") if k in best})
+            results.append(entry)
+    return results
+
+
+@app.post("/addon/v1/workflow/voice/cast")
+async def workflow_voice_cast(request: Request):
+    raw = await request.json()
+    value = raw if isinstance(raw, dict) else {}
+    stage = str(value.get("stage") or "")
+    if stage not in VOICE_CAST_STAGES:
+        raise _cast_invalid("stage は " + " / ".join(sorted(VOICE_CAST_STAGES)) + " のいずれかです")
+    if stage == "synth":
+        lines = await _cast_synth(request, value)
+        ok = sum(1 for item in lines if item["status"] in ("ok", "unchecked"))
+        return {"stage": stage, "voice_id": value.get("voice_id"), "lines": lines, "ok_count": ok,
+                "rejected_count": len(lines) - ok, "partial": ok != len(lines)}
+    character = _cast_character(value.get("character"))
+    name = str(value.get("voice_name") or f"voicecast-{character['id']}").strip()[:120]
+    result: dict[str, Any] = {"stage": stage, "character_id": character["id"]}
+    if stage == "preset":
+        asset_id = str(value.get("asset_id") or "")
+        result["preset"] = await _cast_preset(character, asset_id, name, value.get("seed"))
+        result["voice_id"] = result["preset"]["voice_id"]
+        return result
+    count = value.get("candidates", 3)
+    if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= VOICE_CAST_MAX_CANDIDATES:
+        raise _cast_invalid(f"candidates は 1〜{VOICE_CAST_MAX_CANDIDATES} です")
+    seeds = value.get("seeds") or list(_CAST_SEEDS)
+    if not isinstance(seeds, list) or len(seeds) < count or any(not isinstance(s, int) or isinstance(s, bool) or s < 0 for s in seeds):
+        raise _cast_invalid("seeds は candidates 以上の本数の 0 以上の整数です")
+    rows = await _cast_design(request, character, count, [int(s) for s in seeds])
+    good = [row for row in rows if row.get("status") == "ok"]
+    result["candidates"] = rows
+    if not good:
+        result.update(chosen=None, partial=True)
+        if stage == "cast":
+            raise HTTPException(status_code=502, detail={"code": "voice_design_failed", "message": "候補を 1 本も作れませんでした",
+                                                         "candidates": rows})
+        return result
+    best = voice_cast.pick_best(good)
+    result.update(chosen=best["file"], chosen_asset_id=best["asset_id"], reason=voice_cast.why_chosen(best, len(good)),
+                  violations=best["violations"], partial=len(good) != len(rows))
+    if stage == "cast":
+        result["preset"] = await _cast_preset(character, best["asset_id"], name, best["seed"])
+        result["voice_id"] = result["preset"]["voice_id"]
+    return result
 
 
 # Agent 経路は終わるまで待って結果を返す。投げっぱなしにすると、呼び出し側は

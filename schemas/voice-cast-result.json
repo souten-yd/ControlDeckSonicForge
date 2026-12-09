@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sonic-forge.local/schemas/voice-cast-result.json",
+  "title": "SonicForge voice cast result",
+  "type": "object",
+  "required": ["stage"],
+  "additionalProperties": true,
+  "properties": {
+    "stage": { "enum": ["design", "preset", "synth", "cast"] },
+    "character_id": { "type": "string" },
+    "candidates": { "type": "array", "description": "design / cast: 候補ごとの {index, seed, asset_id, sec, f0_median_hz, violations, cer, checked, status}。" },
+    "chosen": { "type": ["string", "null"], "description": "選んだ候補のファイル名（cand-N.wav）。" },
+    "chosen_asset_id": { "type": "string" },
+    "reason": { "type": "string" },
+    "violations": { "type": "array", "items": { "type": "string" } },
+    "preset": { "type": "object", "description": "preset / cast: 人物のプリセット（id・caption・ref_text・voice_id・gender・age ほか）。" },
+    "voice_id": { "type": "string" },
+    "lines": { "type": "array", "description": "synth: 行ごとの {key, status(ok|unchecked|rejected|error), asset_id, cer, added_ratio, attempts[]}。" },
+    "ok_count": { "type": "integer" },
+    "rejected_count": { "type": "integer" },
+    "partial": { "type": "boolean" }
+  }
+}

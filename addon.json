@@ -115,6 +115,17 @@
         "input_schema_path": "/schemas/generate-request.json",
         "output_schema_path": "/schemas/job-reference.json",
         "permission": "workflows.run"
+      },
+      {
+        "id": "sonic.voice.cast",
+        "label": {
+          "ja": "人物の声づくり",
+          "en": "Cast character voices"
+        },
+        "endpoint": "/addon/v1/workflow/voice/cast",
+        "input_schema_path": "/schemas/voice-cast-request.json",
+        "output_schema_path": "/schemas/voice-cast-result.json",
+        "permission": "workflows.run"
       }
     ],
     "agent_tools": [

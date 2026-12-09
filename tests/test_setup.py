@@ -130,3 +130,25 @@ def test_atomic_runtime_activation_relocates_console_scripts(tmp_path):
         f"#!{active}/bin/python3.12\n"
     )
     assert str(active) in activate.read_text(encoding="utf-8")
+
+
+def test_reapply_needs_no_disk_space_for_installed_runtimes(env, monkeypatch):
+    """更新（provision）のたびに、入っている runtime の見積りまで空きを求めないこと（0.11.0 で空き 7.7GB の機械が更新できなかった）。"""
+    monkeypatch.setattr(setup, "detect_backend", lambda: "rocm")
+    settings = load_settings()
+    ensure_directories(settings)
+    factory = make_session_factory(settings)
+    with factory() as session:
+        asyncio.run(setup.apply(settings, session, "speech-essentials"))
+
+    class Usage:
+        free = 1024
+
+    monkeypatch.setattr(setup.shutil, "disk_usage", lambda _path: Usage())
+    with factory() as session:
+        again = asyncio.run(setup.apply(settings, session, "speech-essentials"))
+    assert again["components"][0]["installed"]
+
+    # まだ入っていない部品は、これまでどおり空きを確かめて断る。
+    with factory() as session, pytest.raises(setup.SetupError, match="insufficient_disk_space"):
+        asyncio.run(setup.apply(settings, session, "game-audio", accepted_terms=[setup.STABILITY_TERMS]))

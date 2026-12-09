@@ -97,6 +97,8 @@ def main(argv: list[str] | None = None, client: SonicClient | None = None) -> in
             print(result)
         elif args.cmd == "review":
             import vc_review as review
+            print("注意: 見直しページは ControlDeck の Project Lab「声と立ち絵」へ移りました（docs/voicecast.md 0 章）。"
+                  "このページは ControlDeck の外で使う人のために残してあります。", file=sys.stderr)
             review_dir = out / "review"
             print(review.build(args.captions, out, review_dir, characters_path=args.characters, portraits=args.portraits, title=args.title))
             if not args.no_serve:

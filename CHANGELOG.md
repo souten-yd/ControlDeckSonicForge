@@ -1,5 +1,9 @@
 # 変更履歴
 
+## 0.11.2 — 2026-12-09
+
+- 声づくりのワークフロー（`sonic.voice.cast`）が、ControlDeck の workflow executor の包み（`{input, correlation}`）を開いて読むようにした。包みのまま読んで、ControlDeck（Project Lab「声と立ち絵」）から呼ぶと必ず `invalid_voice_cast` になっていた。直に呼ぶ voicecast CLI はそのまま。
+
 ## 0.11.1 — 2026-12-09
 
 ### 直した不具合

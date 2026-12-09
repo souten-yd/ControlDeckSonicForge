@@ -1030,7 +1030,8 @@ async def _cast_synth(request: Request, value: dict[str, Any]) -> list[dict[str,
 @app.post("/addon/v1/workflow/voice/cast")
 async def workflow_voice_cast(request: Request):
     raw = await request.json()
-    value = raw if isinstance(raw, dict) else {}
+    # ControlDeck の workflow executor は {"input": …, "correlation": …} で包んで呼ぶ。直に呼ぶ道具（voicecast CLI）は包まない。
+    value = _agent_arguments(raw)
     stage = str(value.get("stage") or "")
     if stage not in VOICE_CAST_STAGES:
         raise _cast_invalid("stage は " + " / ".join(sorted(VOICE_CAST_STAGES)) + " のいずれかです")

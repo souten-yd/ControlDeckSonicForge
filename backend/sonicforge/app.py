@@ -894,7 +894,7 @@ async def agent_capabilities(): return await capabilities()
 # 1 回で 1 人物（design/preset/cast）か最大 VOICE_CAST_MAX_LINES 行（synth）。長い仕事を
 # 途中から再開できる形に刻むのは呼び出し側（tools/voicecast）の役目である。
 VOICE_CAST_STAGES = frozenset({"design", "preset", "synth", "cast"})
-VOICE_CAST_MAX_LINES = 50
+VOICE_CAST_MAX_LINES = 20  # ControlDeck の executor は 600 秒で切る。1 行 3 回の作り直しでも収まる量
 VOICE_CAST_MAX_CANDIDATES = 6
 VOICE_CAST_MAX_ATTEMPTS = 6
 _CAST_SEEDS = (1101, 2202, 3303, 4404, 5505, 6606)

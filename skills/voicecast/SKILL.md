@@ -47,7 +47,7 @@ python3 $V apply    work/review/saves/latest.json work/captions.json --out work
 
 ## ワークフロー（API で 1 回で回すとき）
 
-`POST /addon/v1/workflow/voice/cast`（executor `sonic.voice.cast`）。`stage` は `design` / `preset` / `cast` / `synth`。同期で結果を返し、1 回で 1 人物か最大 50 行。契約は `schemas/voice-cast-request.json`。長い仕事は道具で刻む。
+`POST /addon/v1/workflow/voice/cast`（executor `sonic.voice.cast`）。`stage` は `design` / `preset` / `cast` / `synth`。同期で結果を返し、1 回で 1 人物か最大 20 行。契約は `schemas/voice-cast-request.json`。長い仕事は道具で刻む。
 
 ## 守ること
 

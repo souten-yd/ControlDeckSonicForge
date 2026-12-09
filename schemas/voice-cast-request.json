@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sonic-forge.local/schemas/voice-cast-request.json",
   "title": "SonicForge voice cast",
-  "description": "登場人物の声づくり（説明文 → 見本の声の候補 → 採点 → 声の登録）と、台詞の読み上げ（ASR の関門つき）。Irodori-TTS（日本語専用）を使う。応答は仕事の参照ではなく結果そのもの（1 回で 1 人物か最大 50 行を同期して返す）。長い仕事を刻んで再開するのは tools/voicecast の役目。",
+  "description": "登場人物の声づくり（説明文 → 見本の声の候補 → 採点 → 声の登録）と、台詞の読み上げ（ASR の関門つき）。Irodori-TTS（日本語専用）を使う。応答は仕事の参照ではなく結果そのもの（1 回で 1 人物か最大 20 行を同期して返す）。長い仕事を刻んで再開するのは tools/voicecast の役目。",
   "type": "object",
   "required": ["stage"],
   "additionalProperties": false,
@@ -30,7 +30,7 @@
     "seed": { "type": "integer", "minimum": 0, "description": "preset の記録用の seed。" },
     "voice_id": { "type": "string", "pattern": "^voice:", "description": "synth で読み上げに使う声。" },
     "lines": {
-      "type": "array", "minItems": 1, "maxItems": 50,
+      "type": "array", "minItems": 1, "maxItems": 20,
       "items": { "type": "object", "required": ["key", "text"], "additionalProperties": false,
         "properties": { "key": { "type": "string", "minLength": 1 }, "text": { "type": "string", "minLength": 1 }, "seed": { "type": "integer", "minimum": 0 } } },
       "description": "synth の台詞。"

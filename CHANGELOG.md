@@ -1,6 +1,6 @@
 # 変更履歴
 
-## 未リリース
+## 0.11.0 — 2026-12-09
 
 - **人物の声づくり（voicecast）を足した。** 立ち絵と設定から声の説明文を作り、Irodori で見本の声の候補を作って選び、声として登録し、台詞を ASR の関門つきで読み上げる。道具 `tools/voicecast/`、ワークフロー `sonic.voice.cast`（`/addon/v1/workflow/voice/cast`）、説明書 `docs/voicecast.md`、スキル `skills/voicecast/SKILL.md`。
 

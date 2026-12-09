@@ -1,6 +1,57 @@
 # 21. 人物の声づくり（voicecast）
 
-Status: 導入（2026-12-09）。あるゲームの制作で回した「Irodori-TTS で登場人物の声を作る流れ」を、どのプロジェクトでも使える道具にした。
+Status: 導入（2026-12-09）。0.12.0 で主な道を ControlDeck の Project Lab「声と立ち絵」へ移した。あるゲームの制作で回した「Irodori-TTS で登場人物の声を作る流れ」を、どのプロジェクトでも使える形にした。
+
+## 0. 主な道: ControlDeck の Project Lab「声と立ち絵」
+
+声の確認・採用・全台詞の作り直し・ASR の自動評価・プリセットの保管は、ControlDeck の Project Lab「声と立ち絵」（`/project-lab/<プロジェクト>/cast`）で行う。データはプロジェクトの `.controldeck/cast/` に置かれる。形・API・保存の仕様は ControlDeck 側の `docs/project-lab-cast.md` が正本で、ここには写さない。
+
+**入口**: ControlDeck の Project Lab の「…」メニューの「声と立ち絵」。画面は ControlDeck 本体の機能で、SonicForge の画面からは開かない（SonicForge は声を作る担い手として、ワークフロー `sonic.voice.cast` と声の保管を受け持つ）。使うには SonicForge が入っていて動いていること（部品 `tts-irodori`・`speech-check`）が前提。
+
+### 流れ（LLM が人物を決め、人が画面で聞いて選ぶ）
+
+1. **ストーリーの概略**を利用者が渡す。
+2. **LLM が人物を決める**: 概略から登場人物を規定し、`cast.json`（人物の台帳）と台詞の一覧（`lines`）をプロジェクトに書く。人物は id・名前・役・性格・話し方・正解の性別と年齢・声の説明文（caption）・見本の台詞（ref_text）を持つ。LLM が書いたものには `source: {"by":"llm","model":"…"}` を付ける。形は `docs/project-lab-cast.md` の cast.json と台詞の一覧。
+3. **取り込み**: 画面の「人物を取り込む」、または MCP の道具 `control_deck.project_cast_import`。
+4. **声を作る依頼**: 画面で「受け付ける」、または `control_deck.project_cast_request`。作業は 1 本の列で順に回る（GPU は 1 枚）。
+5. **人が聞いて採用**: 候補 4 本（数値のおすすめつき）を聞き、「この声で試す」→ 台詞で試作 →「採用」／「別の候補」／「作り直す」。
+6. **台詞をまとめて作る**: 採用すると、その人物の全台詞を採用した声で読み直す作業が自動で積まれる。進み具合と要確認の行は画面に出る。
+7. **ASR の自動評価**: 全台詞は SonicForge の関門（誤り率・付け足しの比・長さ）を通す。通らない行は句読点だけ変えて最大 3 回読み直し、それでも落ちた行は「要確認」で残す。
+
+### LLM から使う道（ControlDeck の MCP の道具）
+
+| 道具 | 内容 |
+|---|---|
+| `control_deck.project_cast_import` | `{relative_path}`。プロジェクト内の cast.json を検証して取り込む。誤りがあれば 1 件も取り込まず全部返す。Irodori の注意は warnings |
+| `control_deck.project_cast_status` | `{person_id?, status?, stale_lines?, limit?}`。人物ごとの状態・声の版・台詞の合格/要確認・台詞が古いか・作業列・`sonicforge_ready`（読み取り専用） |
+| `control_deck.project_cast_request` | `{person_id, fix: voice\|image\|both, gender?, age?, note?, caption?, ref_text?, image_prompt?}`。画面の「受け付ける」と同じ。採用は画面で人だけ |
+| `control_deck.project_cast_lines` | `{action: plan\|start, mode: rebuild\|review\|asr, person_ids?, expect_people, expect_rows}`。先に plan で見積り、同じ人数・行数で start。person_ids を省いた rebuild は台詞が古い人だけ |
+
+道具は ControlDeck が持つ（別の担当が整備中。名前と引数は ControlDeck の `docs/project-lab-cast.md` と MCP の道具一覧を正とする）。人の確認（候補を聞いて採用する）は道具では代われない。LLM は採用を決めず、確認待ちの件数を利用者へ知らせる。
+
+### 手元のモデルだけを使う
+
+声の説明文・立ち絵の指示文・VLM は手元のモデルだけで書く（ControlDeck 側でクラウドへ出ない作りになっている）。画像・台本・声をクラウドへ送らない。
+
+### 使いどころの分け方
+
+| 使いたい場面 | 道 |
+|---|---|
+| ControlDeck を使えて、画面で聞いて直したい | Project Lab「声と立ち絵」（主な道） |
+| LLM に人物と台詞を書かせて流し込みたい | cast.json を書かせて取り込み、MCP の道具で回す |
+| ControlDeck の外・スクリプトで一括・試験 | この文書 1 章以降の CLI（`tools/voicecast`） |
+
+## 0.1 Irodori の注意（画面・CLI・LLM が書く文に共通）
+
+1. **日本語専用**。声の説明文・読む文・台詞は日本語の自然文。英語の説明文は渡さない。
+2. **caption の先頭に歳と性別**（「43歳の男性。…」）。Irodori は説明文の性別を外すことがあるので、先頭にはっきり書く。性別・年齢は設定が正。
+3. **ref_text は 15〜40 字**の台詞。短すぎ・長すぎると候補の長さが 4〜10 秒に入らない。
+4. **同じ文・同じ声・同じ seed は毎回同じ音**。候補の作り直しは seed を変える。台詞の再試行は言葉を変えず**句読点だけ**変える。clone は要求の seed でなく声の seed を使う。
+5. **〈〉で囲んだ独白・鳴き声・記号の多い行は止まらずに喋りやすい**。読ませる台詞から外す（`kind` を `monologue`・`cry` にする）。数字・固有名詞は読みの辞書（readings）で直す。
+6. **透かし（SilentCipher）は入らない**。上流はなりすましなどの悪用を禁止している。**実在の人の声を参照に使わない**。
+7. 1 本ずつ・GPU 1 枚。Irodori と画像生成・音楽生成は同時に回さない。
+
+## 0.2 CLI の部品（ControlDeck の外で使う道）
 
 立ち絵と設定 → 声の説明文 → 見本の声の候補 → 採点して 1 本 → SonicForge の声として登録 → 台詞の読み上げ（ASR の関門つき）→ 人の見直し → 直し、までを段ごとに回す。段は独立していて、途中から再開できる。
 
@@ -8,10 +59,10 @@ Status: 導入（2026-12-09）。あるゲームの制作で回した「Irodori-
 |---|---|
 | 道具（CLI） | `tools/voicecast/voicecast.py`（標準ライブラリだけ） |
 | 判定の部品（測り方・関門・説明文の直し方） | `backend/sonicforge/voice_cast.py`（道具と API が同じものを使う） |
-| ワークフロー | `POST /addon/v1/workflow/voice/cast`（executor `sonic.voice.cast`）。契約は `schemas/voice-cast-request.json`・`voice-cast-result.json` |
+| ワークフロー | `POST /addon/v1/workflow/voice/cast`（executor `sonic.voice.cast`）。Project Lab もこれを呼ぶ。契約は `schemas/voice-cast-request.json`・`voice-cast-result.json` |
 | Claude Code のスキル | `skills/voicecast/SKILL.md` |
 
-## 1. 必要な環境
+## 1. 必要な環境（CLI）
 
 - SonicForge が動いていて、部品 `tts-irodori`（声の生成）が入っていること。**日本語専用**（Irodori の制約）。
 - 検査（ASR の誤り率・付け足しの比）には部品 `speech-check` が要る。無くても動くが、読み上げは **unchecked**（確かめていない）と記録し、選別では未検査の候補を最後に回す。
@@ -128,7 +179,10 @@ SonicForge 側では `speech_check: report` で ASR の検査を同時に取る�
 | `rejected` | 関門に通らない。`reason` に理由 |
 | `error` | 生成できなかった・プリセットが無い。再実行で作り直す |
 
-### 6. review — 見直しページ
+### 6. review — 見直しページ（Project Lab へ移った）
+
+**この段は Project Lab「声と立ち絵」へ移った。ControlDeck を使えるなら画面で聞いて直す（0 章）。** 以下は ControlDeck の外で使う人のために残している古い道で、実行すると案内を出す。次の版以降に撤去を判断する。
+
 
 `review` が `work/review/`（`index.html`・`data.json`・立ち絵・見本・台詞の音）を作り、`http://127.0.0.1:8803/` で配る（`--host` / `--port`。`--no-serve` で作るだけ）。人物ごとに立ち絵・見本・台詞を再生し、性別・年齢・**直す方**（一致／画像／声／どちらか）・メモを選んで「保存して渡す」を押すと `work/review/saves/latest.json`（と日付つき）に書く。ブラウザの localStorage にも下書きが残る。保存の形:
 
@@ -192,4 +246,4 @@ SonicForge 側では `speech_check: report` で ASR の検査を同時に取る�
 - 本物の Irodori・ASR・GPU での、候補の生成と採点の結果（F0 の閾値・長さの範囲が他の人物でも合うか）。
 - ControlDeck 経由（鍵つき・workflow executor として Host から呼ぶ）での動作。同期で長く返すため、Host の時間切れに当たらないか。
 - 実際の VLM（`describe`）の返事の質。
-- 見直しページの実ブラウザでの表示（JS の構文確認と配信・保存の試験だけ）。
+- 古い見直しページの実ブラウザでの表示（JS の構文確認と配信・保存の試験だけ。Project Lab へ移ったので優先しない）。

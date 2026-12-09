@@ -1,5 +1,11 @@
 # 変更履歴
 
+## 0.12.0 — 2026-12-09
+
+- 声づくりの主な道を ControlDeck の Project Lab「声と立ち絵」へ移した（画面は ControlDeck 本体のもの。SonicForge の画面には入口を足していない）。
+- 声づくりの説明書（`docs/voicecast.md`）とスキル（`skills/voicecast/SKILL.md`）を、Project Lab を主な道にして書き直した。LLM が人物と台詞を書く流れ（ControlDeck の MCP の道具で取り込み・依頼・状況）を足し、Irodori の注意を最新にした。
+- 古い見直しページ（`voicecast review`）は Project Lab へ移ったと案内を出す。ControlDeck の外で使う人のために残してあり、次の版以降に撤去を判断する。
+
 ## 0.11.2 — 2026-12-09
 
 - 声づくりのワークフロー（`sonic.voice.cast`）が、ControlDeck の workflow executor の包み（`{input, correlation}`）を開いて読むようにした。包みのまま読んで、ControlDeck（Project Lab「声と立ち絵」）から呼ぶと必ず `invalid_voice_cast` になっていた。直に呼ぶ voicecast CLI はそのまま。

@@ -1,5 +1,11 @@
 # 変更履歴
 
+## 0.11.1 — 2026-12-09
+
+### 直した不具合
+
+- **空きの少ない機械で更新（provision）が `insufficient_disk_space` で止まった。** 更新のたびに、既に同じ fingerprint で入っている runtime の見積りまで空きを求めていた。これから作る runtime の分だけを数えるようにした（作り直さない物は容量を使わない）。試験は `tests/test_setup.py::test_reapply_needs_no_disk_space_for_installed_runtimes`。
+
 ## 0.11.0 — 2026-12-09
 
 - **人物の声づくり（voicecast）を足した。** 立ち絵と設定から声の説明文を作り、Irodori で見本の声の候補を作って選び、声として登録し、台詞を ASR の関門つきで読み上げる。道具 `tools/voicecast/`、ワークフロー `sonic.voice.cast`（`/addon/v1/workflow/voice/cast`）、説明書 `docs/voicecast.md`、スキル `skills/voicecast/SKILL.md`。

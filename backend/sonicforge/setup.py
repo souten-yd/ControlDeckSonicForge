@@ -726,15 +726,27 @@ async def _prepare_engine_models(
     return value if isinstance(value, list) else []
 
 
+def _reusable_runtime(settings: Settings, spec: RuntimeSpec) -> dict | None:
+    """同じ fingerprint の runtime が既に入っていれば、その記録を返す（作り直さない＝新しい容量は要らない）。"""
+    active = settings.runtime_dir / spec.runtime_id
+    metadata_file = active / "sonicforge-runtime.json"
+    if not ((active / "bin/python").exists() and metadata_file.exists()):
+        return None
+    try:
+        value = json.loads(metadata_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return value if isinstance(value, dict) and value.get("fingerprint") == _fingerprint(spec) else None
+
+
 async def _build_runtime(settings: Settings, spec: RuntimeSpec) -> dict:
     active = settings.runtime_dir / spec.runtime_id
     fingerprint = _fingerprint(spec)
     metadata_file = active / "sonicforge-runtime.json"
-    if (active / "bin/python").exists() and metadata_file.exists():
-        value = json.loads(metadata_file.read_text(encoding="utf-8"))
-        if value.get("fingerprint") == fingerprint:
-            _relocate_virtualenv(active, active)
-            return value
+    reusable = _reusable_runtime(settings, spec)
+    if reusable is not None:
+        _relocate_virtualenv(active, active)
+        return reusable
     if settings.setup_test_mode:
         active.mkdir(parents=True, exist_ok=True)
         (active / "bin").mkdir(exist_ok=True)
@@ -829,8 +841,10 @@ async def apply(
         raise SetupError("terms_required:" + ",".join(missing_terms))
     if not specs:
         return {"profile": profile, "components": []}
-    required_bytes = sum(spec.estimated_bytes for spec in specs)
-    if shutil.disk_usage(settings.data_dir).free < required_bytes:
+    # 空きの確認は、これから作る runtime の分だけ。同じ fingerprint で入っている物は使い回すので数えない
+    # （Release の更新のたびに全部の見積りを求め、空きの少ない機械で更新できなくなっていた・0.11.1）。
+    required_bytes = sum(spec.estimated_bytes for spec in specs if _reusable_runtime(settings, spec) is None)
+    if required_bytes and shutil.disk_usage(settings.data_dir).free < required_bytes:
         raise SetupError("insufficient_disk_space")
     results = []
     component_results: dict[str, list[dict]] = {}

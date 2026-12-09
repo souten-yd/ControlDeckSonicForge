@@ -2,7 +2,7 @@
   "api_version": "2",
   "id": "sonic-forge",
   "name": "SonicForge",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "description": "Japanese and English speech, game audio and music generation",
   "publisher": "souten-yd",
   "requires": {
@@ -114,6 +114,17 @@
         "endpoint": "/addon/v1/workflow/music/generate",
         "input_schema_path": "/schemas/generate-request.json",
         "output_schema_path": "/schemas/job-reference.json",
+        "permission": "workflows.run"
+      },
+      {
+        "id": "sonic.voice.cast",
+        "label": {
+          "ja": "人物の声づくり",
+          "en": "Cast character voices"
+        },
+        "endpoint": "/addon/v1/workflow/voice/cast",
+        "input_schema_path": "/schemas/voice-cast-request.json",
+        "output_schema_path": "/schemas/voice-cast-result.json",
         "permission": "workflows.run"
       }
     ],

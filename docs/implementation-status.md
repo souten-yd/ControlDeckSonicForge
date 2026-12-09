@@ -1316,3 +1316,10 @@ LLM が 22.8 GiB を掴んで処理中のまま、MCP から 30 秒の曲を続�
 - 実際の携帯（iOS Safari・Android）。320px・390px は PC の Chromium で確かめた。
 - 準備（セットアップ）の実行、GPT-SoVITS の配布サンプルの取り込み、モデル ZIP の追加、端末のペアリング。
 - 実機への導入。署名つきの配布物（0.7.0）は作成と検証まで。
+
+
+## 人物の声づくり（voicecast、2026-12-09）
+
+- 足したもの: `backend/sonicforge/voice_cast.py`（判定の部品）、`POST /addon/v1/workflow/voice/cast`（`sonic.voice.cast`。design / preset / cast / synth）、`tools/voicecast/`（describe・design・score・preset・synth・review・apply）、`docs/voicecast.md`、`skills/voicecast/SKILL.md`。
+- 実行したこと: `tests/test_voice_cast.py`（判定の部品・ワークフロー・道具の通し・再開・STOP・手元でない URL の拒否）。fake の worker と speech-check の差し替え。
+- NOT TESTED: 本物の Irodori・ASR・GPU での候補の生成と採点（F0 の閾値・長さの範囲が他の人物で合うか）。ControlDeck 経由（鍵つき・Host の workflow executor からの呼び出し・同期応答が Host の時間切れに当たらないか）。実際の VLM の返事の質。見直しページの実ブラウザでの表示。

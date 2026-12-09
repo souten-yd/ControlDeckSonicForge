@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sonic-forge.local/schemas/voice-cast-request.json",
+  "title": "SonicForge voice cast",
+  "description": "登場人物の声づくり（説明文 → 見本の声の候補 → 採点 → 声の登録）と、台詞の読み上げ（ASR の関門つき）。Irodori-TTS（日本語専用）を使う。応答は仕事の参照ではなく結果そのもの（1 回で 1 人物か最大 20 行を同期して返す）。長い仕事を刻んで再開するのは tools/voicecast の役目。",
+  "type": "object",
+  "required": ["stage"],
+  "additionalProperties": false,
+  "properties": {
+    "stage": {
+      "enum": ["design", "preset", "synth", "cast"],
+      "description": "design は候補を作って採点し 1 本選ぶ。preset は選んだ見本（asset_id）を声として登録する。cast は design と preset を続けて行う。synth は登録済みの声（voice_id）で台詞を読み上げ、ASR の関門を通す。"
+    },
+    "character": {
+      "type": "object",
+      "description": "design / preset / cast で必須。",
+      "required": ["id", "caption", "ref_text"],
+      "additionalProperties": true,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "caption": { "type": "string", "minLength": 1, "maxLength": 1000, "description": "Irodori VoiceDesign 用の日本語の声の説明文。先頭の一文は「43歳の男性。」のように歳と性別を言う（性別の食い違いの検査がここを読む）。" },
+        "ref_text": { "type": "string", "minLength": 1, "maxLength": 400, "description": "見本として読ませる文（短い日本語。読みの割れる固有名詞は避ける）。" }
+      }
+    },
+    "candidates": { "type": "integer", "minimum": 1, "maximum": 6, "default": 3, "description": "design / cast の候補の本数（seed 違い）。" },
+    "seeds": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "候補の seed。candidates 以上の本数。省略すると既定の 6 つ。" },
+    "voice_name": { "type": "string", "maxLength": 120, "description": "preset / cast で登録する声の名前。既定は voicecast-<id>。" },
+    "asset_id": { "type": "string", "pattern": "^asset:", "description": "preset で登録する見本の asset（design の chosen_asset_id）。" },
+    "seed": { "type": "integer", "minimum": 0, "description": "preset の記録用の seed。" },
+    "voice_id": { "type": "string", "pattern": "^voice:", "description": "synth で読み上げに使う声。" },
+    "lines": {
+      "type": "array", "minItems": 1, "maxItems": 20,
+      "items": { "type": "object", "required": ["key", "text"], "additionalProperties": false,
+        "properties": { "key": { "type": "string", "minLength": 1 }, "text": { "type": "string", "minLength": 1 }, "seed": { "type": "integer", "minimum": 0 } } },
+      "description": "synth の台詞。"
+    },
+    "attempts": { "type": "integer", "minimum": 1, "maximum": 6, "default": 3, "description": "synth の 1 行あたりの最大試行（2 回目からは言葉を変えずに句読点だけ変える）。" },
+    "gate": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "max_cer": { "type": "number", "description": "かなの誤り率の上限（既定 0.4）。" },
+        "max_added": { "type": "number", "description": "付け足しの比の上限（既定 1.12。混入・暴走）。" },
+        "max_sec_per_kana": { "type": "number", "description": "1 かなあたりの秒数の上限（既定 0.7。止まらずに喋り続けた行）。" },
+        "short_kana": { "type": "number" }, "short_sec": { "type": "number" }
+      }
+    },
+    "reading_dictionaries": { "type": "array", "items": { "type": "string" }, "description": "synth で読みの辞書を名指しする（/addon/v1/readings）。" }
+  }
+}

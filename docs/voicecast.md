@@ -22,10 +22,10 @@ Status: 導入（2026-12-09）。0.12.0 で主な道を ControlDeck の Project 
 
 | 道具 | 内容 |
 |---|---|
-| `control_deck.project_cast_import` | プロジェクト内の cast.json を取り込む |
-| `control_deck.project_cast_status` | 人物ごとの状態と確認待ちの件数（読み取り専用） |
-| `control_deck.project_cast_request` | 声を作る依頼を出す（人の確認の前までを進める） |
-| `control_deck.project_cast_lines` | 台詞の状況の確認と作り直し（ControlDeck 側の仕様に従う） |
+| `control_deck.project_cast_import` | `{relative_path}`。プロジェクト内の cast.json を検証して取り込む。誤りがあれば 1 件も取り込まず全部返す。Irodori の注意は warnings |
+| `control_deck.project_cast_status` | `{person_id?, status?, stale_lines?, limit?}`。人物ごとの状態・声の版・台詞の合格/要確認・台詞が古いか・作業列・`sonicforge_ready`（読み取り専用） |
+| `control_deck.project_cast_request` | `{person_id, fix: voice\|image\|both, gender?, age?, note?, caption?, ref_text?, image_prompt?}`。画面の「受け付ける」と同じ。採用は画面で人だけ |
+| `control_deck.project_cast_lines` | `{action: plan\|start, mode: rebuild\|review\|asr, person_ids?, expect_people, expect_rows}`。先に plan で見積り、同じ人数・行数で start。person_ids を省いた rebuild は台詞が古い人だけ |
 
 道具は ControlDeck が持つ（別の担当が整備中。名前と引数は ControlDeck の `docs/project-lab-cast.md` と MCP の道具一覧を正とする）。人の確認（候補を聞いて採用する）は道具では代われない。LLM は採用を決めず、確認待ちの件数を利用者へ知らせる。
 

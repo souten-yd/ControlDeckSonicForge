@@ -21,7 +21,7 @@ SonicForge が入っていて動いていること、部品 `tts-irodori`（声�
 1. 利用者からストーリーの概略を受ける。
 2. **あなた（LLM）が人物を規定する**: プロジェクトに `cast.json`（人物の台帳）と台詞の一覧（`lines`）を書く。各人物は `id`（英数字・`_.-`）・`name`・`role`・`personality`・`speech_style`・`gender`（男/女/中性）・`age`・`caption`・`ref_text`。台詞は `{id, speaker, text, kind}`（`kind` は line / monologue / cry）。`source: {"by":"llm","model":"<自分のモデル名>"}` を付ける。
 3. **取り込む**: ControlDeck の MCP の道具 `control_deck.project_cast_import`（プロジェクト内の相対パス 1 つ）。状況は `control_deck.project_cast_status`。
-4. **声を作る依頼**: `control_deck.project_cast_request`。台詞の状況と作り直しは `control_deck.project_cast_lines`。（道具の引数は ControlDeck の道具一覧を見る。無い・動かないときは、利用者に画面の「人物を取り込む」「受け付ける」を頼む。）
+4. **声を作る依頼**: `control_deck.project_cast_request`。台詞の状況と作り直しは `control_deck.project_cast_lines`。（`project_cast_lines` は `action: plan` で人数・行数を見積り、その値を `expect_people`・`expect_rows` に入れて `start`。SonicForge が使えないと書く道具は一覧に出ない。無い・動かないときは、利用者に画面の「人物を取り込む」「受け付ける」を頼む。）
 5. **人が画面で聞いて採用する**（候補 4 本）。**採用を代わりに決めない。** 確認待ちの件数を利用者へ知らせる。
 6. 採用の後、全台詞が自動で作り直され、ASR の関門で評価される。要確認の行は画面に残る。報告では ok／要確認／外した行の件数を言い、通ったと言えるのは関門を通った行だけ。
 

@@ -452,3 +452,13 @@ def test_review_server_saves_and_refuses_bad_posts(tmp_path):
         assert error.value.code == 404
     finally:
         server.shutdown()
+
+
+def test_workflow_accepts_the_controldeck_envelope(client):
+    """目的: ControlDeck の workflow executor は {input, correlation} で包んで呼ぶ。包みを開かずに読み、
+    本番の Project Lab「声と立ち絵」から呼ぶと必ず invalid_voice_cast になった（2026-12-09）。"""
+    wrapped = {"input": {"stage": "design", "character": CHAR, "candidates": 1},
+               "correlation": {"execution_id": None, "node_id": None}}
+    reply = client.post("/addon/v1/workflow/voice/cast", json=wrapped)
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["stage"] == "design" and len(reply.json()["candidates"]) == 1

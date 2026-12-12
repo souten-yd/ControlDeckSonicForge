@@ -9,7 +9,7 @@ SonicForge follows the same Host-boundary philosophy already used by MediaForge.
 
 ControlDeck owns the generic AI/media **control plane**. SonicForge owns speech/audio/music domain execution.
 
-This does **not** move Qwen, Whisper, Stable Audio, ACE-Step, voice semantics, audio profiles or SonicForge routing into ControlDeck.
+This does **not** move Qwen, Whisper, Stable Audio, ACE Music, voice semantics, audio profiles or SonicForge routing into ControlDeck.
 
 ## 2. Shared ControlDeck control plane
 

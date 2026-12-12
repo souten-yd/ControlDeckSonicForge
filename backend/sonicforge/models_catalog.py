@@ -28,7 +28,6 @@ from .setup import (
     ACEMUSIC_MODEL,
     ACEMUSIC_MODEL_URL,
     ACEMUSIC_SITE,
-    ACESTEP_DIT,
     KOTOBA_WHISPER,
     QWEN_CUSTOM_VOICE,
     QWEN_VOICE_DESIGN,
@@ -45,7 +44,7 @@ TASK_MODELS: dict[str, tuple[str, tuple[str, ...]]] = {
     "speech.tts.synthesize": ("speech-essentials", (QWEN_CUSTOM_VOICE, QWEN_VOICE_DESIGN)),
     "audio.sfx.generate": ("game-audio", (STABLE_AUDIO_SMALL_SFX,)),
     "audio.ambience.generate": ("game-audio", (STABLE_AUDIO_SMALL_SFX,)),
-    "music.generate": ("music", (ACESTEP_DIT,)),
+    "music.generate": ("music", (ACEMUSIC_MODEL,)),
 }
 
 # The engine that serves each task. Named so the UI can show it instead of
@@ -55,12 +54,11 @@ TASK_ENGINE: dict[str, str] = {
     "speech.tts.synthesize": "tts.qwen3",
     "audio.sfx.generate": "audio.stable-audio-3",
     "audio.ambience.generate": "audio.stable-audio-3",
-    "music.generate": "music.ace-step-1.5",
+    "music.generate": ACEMUSIC_ENGINE,
 }
 
 
 # 選んだときだけ使う engine。task ごとに、その engine・入る部品・モデルを持つ。
-# 既定の engine（TASK_ENGINE）は変えない。
 ACEMUSIC_ENGINE_ID = ACEMUSIC_ENGINE
 
 # 出所の表示（ライセンスの第 3 節）。ACE Music を使う画面・結果に出す。画面はこれを読む。
@@ -79,7 +77,6 @@ OPTIONAL_ENGINES: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
     "speech.tts.synthesize": (("tts.irodori", "tts-irodori", (IRODORI_TTS,)),),
     "audio.sfx.generate": (("audio.moss-sfx", "sfx-moss", (MOSS_SFX,)),),
     "audio.ambience.generate": (("audio.moss-sfx", "sfx-moss", (MOSS_SFX,)),),
-    "music.generate": ((ACEMUSIC_ENGINE_ID, "music-acemusic", (ACEMUSIC_MODEL,)),),
 }
 
 
@@ -99,6 +96,9 @@ def model_document(
                     {"id": model_id, "installed": ready} for model_id in model_ids
                 ],
             }
+        if TASK_ENGINE[task] in ENGINE_ATTRIBUTION:
+            # 唯一の engine なので engines の一覧は付けない。出所はこの項目に付ける。
+            entry["attribution"] = ENGINE_ATTRIBUTION[TASK_ENGINE[task]]
         optional = []
         for engine_id, optional_component, optional_models in OPTIONAL_ENGINES.get(task, ()):
             optional_ready = fake_enabled or _state(session, optional_component) == "available"

@@ -12,7 +12,7 @@ from . import setup as setup_service
 
 
 SETUP_PROFILES = tuple(setup_service.PROFILE_COMPONENTS)
-SETUP_COMPONENTS = ("speech-essentials", "gpt-sovits", "game-audio", "music", "music-acemusic")
+SETUP_COMPONENTS = ("speech-essentials", "gpt-sovits", "game-audio", "music")
 ACCEPTABLE_TERMS = (setup_service.STABILITY_TERMS, setup_service.ACEMUSIC_LICENSE_ID)
 
 # ACE Music v1 Flash の出所（Community License 第 3 節: CLI は help か version に名前とアドレスを出す）。
@@ -105,6 +105,8 @@ def main() -> int:
         choices=ACCEPTABLE_TERMS,
         default=[],
     )
+    purge = sub.add_parser("purge-ace-step", help="remove the retired ACE-Step runtime and weights (ACE Music is the only music engine)")
+    purge.add_argument("--dry-run", action="store_true")
     provision = sub.add_parser("provision")
     _apply_arguments(provision, positional=False)
     args = parser.parse_args()
@@ -120,6 +122,10 @@ def main() -> int:
             log_level="info",
             timeout_graceful_shutdown=15,
         )
+        return 0
+    if args.command == "purge-ace-step":
+        removed = setup_service.purge_legacy_music(settings, dry_run=args.dry_run)
+        print(json.dumps({"dry_run": args.dry_run, "removed": removed}, ensure_ascii=False, indent=2))
         return 0
     if args.command == "setup" and args.setup_command == "plan":
         result = setup_service.plan(settings, args.profile, args.component)

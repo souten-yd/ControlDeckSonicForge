@@ -154,7 +154,7 @@ def test_the_declared_vram_matches_what_the_engines_measured(env):
 
         speech.asr.transcribe   1.84 GiB   whisper-large-v3-turbo、5 秒の音声
         speech.tts.synthesize   2.49 GiB   Qwen3-TTS CustomVoice、bfloat16
-        music.*                11.78 GiB   ACE-Step DiT の読み込み
+        music.*                27.8 GiB   ACE Music の起動の山（2026-12-12 の実測。ACE-Step は 0.13.0 で消した）
 
     音楽は 2026-09-06 に測り直した。GPU を単独で占有し、30 秒の生成で
     ピーク 19,663 MiB（MAX_CUDA_VRAM=20 を渡すと 16,600 MiB）。DiT の読み込みだけを
@@ -175,7 +175,7 @@ def test_the_declared_vram_matches_what_the_engines_measured(env):
     expected = {
         "speech.asr.transcribe": 3 * 1024**3,
         "speech.tts.synthesize": 4 * 1024**3,
-        "music.compose": 20 * 1024**3,
+        "music.compose": 28 * 1024**3,  # ACE Music の起動の山（実測 27.8 GiB）
     }
     for task, peak in expected.items():
         estimate = manager._resource_estimate({"task": task}, "job_1")

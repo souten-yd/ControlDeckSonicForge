@@ -75,7 +75,9 @@ def test_game_audio_plan_prefetches_gated_small_sfx_after_terms(env):
     assert setup.STABLE_AUDIO_SMALL_SFX == "stabilityai/stable-audio-3-small-sfx"
 
 
-def test_music_plan_prepares_upstream_ace_step_models(env, monkeypatch):
+def test_music_plan_is_acemusic_only(env, monkeypatch):
+    """音楽の部品は ACE Music v1 Flash だけ（0.13.0 で ACE-Step を消した）。重みは音楽の runtime が
+    `acemusic download` で取るので、plan の models は取得済みの記録としては空で、同意が要る。"""
     settings = load_settings()
     ensure_directories(settings)
     monkeypatch.setattr(setup, "detect_backend", lambda: "rocm")
@@ -83,10 +85,8 @@ def test_music_plan_prepares_upstream_ace_step_models(env, monkeypatch):
     plan = setup.plan(settings, "music")
     component = plan["components"][0]
     assert component["id"] == "music"
-    assert component["runtime_id"] == "music-rocm"
-    assert component["models"] == [setup.ACESTEP_DIT, setup.ACESTEP_LM]
-    assert setup.ACESTEP_DIT == "acestep-v15-turbo"
-    assert setup.ACESTEP_LM == "acestep-5Hz-lm-0.6B"
+    assert component["runtime_id"] == "music-acemusic-rocm"
+    assert component["terms"] == [setup.ACEMUSIC_LICENSE_ID]
 
 
 def test_atomic_runtime_activation_relocates_console_scripts(tmp_path):

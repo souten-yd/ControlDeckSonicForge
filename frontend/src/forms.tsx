@@ -6,7 +6,7 @@ import {
 import { api, commonParts, defaultCommon, type CommonOptions, type TtsPreferences } from "./api";
 import { AudioInput, emptySlot, type AudioSlot } from "./AudioInput";
 import {
-  BUILT_IN_SPEAKERS, GPT_SOVITS_ENGINE, IRODORI_COMPONENT, IRODORI_ENGINE, LANGUAGES, LYRIC_PRESETS, ACEMUSIC_COMPONENT, ACEMUSIC_ENGINE, ACEMUSIC_MODEL_URL, ACEMUSIC_SITE, ACE_STEP_ENGINE, MOSS_MAX_SEC, MOSS_MIN_SEC, MOSS_SFX_COMPONENT, MOSS_SFX_ENGINE,
+  BUILT_IN_SPEAKERS, GPT_SOVITS_ENGINE, IRODORI_COMPONENT, IRODORI_ENGINE, LANGUAGES, LYRIC_PRESETS, ACEMUSIC_MODEL_URL, ACEMUSIC_SITE, MOSS_MAX_SEC, MOSS_MIN_SEC, MOSS_SFX_COMPONENT, MOSS_SFX_ENGINE,
   MUSIC_MAX_SEC, MUSIC_MIN_SEC, MUSIC_MOODS, QWEN_ENGINE, STABLE_AUDIO_SFX_ENGINE,
   SFX_KINDS, SFX_MAX_SEC, SFX_MIN_SEC, SPEECH_STYLES, VOCAL_LANGUAGES, type PurposeId,
 } from "./constants";
@@ -296,10 +296,10 @@ export function SfxForm() {
 
 /* ── 音楽 ───────────────────────────────────────────────────────────────── */
 export const musicForm = createStore({
-  prompt: "", mood: "auto", seconds: 30, vocal: "off", lyrics: "", loop: false, bpm: "", vocalLanguage: "auto", engine: ACE_STEP_ENGINE, common: defaultCommon(),
+  prompt: "", mood: "auto", seconds: 30, vocal: "off", lyrics: "", loop: false, bpm: "", vocalLanguage: "auto", common: defaultCommon(),
 });
 
-/* ACE Music v1 Flash の出所。ライセンス第 3 節: 使う画面に "ACE Music" を acemusic.ai へのリンクで、
+/* ACE Music v1 Flash の出所（音楽の唯一の engine なので、音楽の画面に常に出す）。ライセンス第 3 節: 使う画面に "ACE Music" を acemusic.ai へのリンクで、
    通常の補足文字より小さくせず、ホバーでだけ出さず、常に見える形で出す。 */
 export function AceMusicCredit() {
   useLocale();
@@ -318,10 +318,7 @@ export function MusicForm() {
   useLocale();
   const form = musicForm.use((state) => state);
   const expert = useExpert();
-  const aceMusic = form.engine === ACEMUSIC_ENGINE;
-  const aceMusicInstalled = app.use((state) => state.models?.tasks.find((item) => item.task === "music.generate")?.engines?.find((item) => item.id === ACEMUSIC_ENGINE)?.installed ?? false);
-  // ACE Music を選んでいるときは、ACE-Step の部品ではなく music-acemusic の部品で判定する。
-  const gated = useGated("music.generate", aceMusic ? ACEMUSIC_COMPONENT : undefined);
+  const gated = useGated("music.generate");
   const [error, setError] = useState<unknown>(null);
   const mood = MUSIC_MOODS.find((item) => item.id === form.mood);
   const composed = composePrompt(form.prompt, mood);
@@ -343,13 +340,13 @@ export function MusicForm() {
       if (expert && form.vocalLanguage !== "auto") input.vocal_language = form.vocalLanguage;
     }
     try {
-      await submitTask("music", "/tasks", { ...commonParts(expert ? form.common : defaultCommon(), aceMusic ? ACEMUSIC_ENGINE : null), task: "music.generate", input, content_language: "auto" });
+      await submitTask("music", "/tasks", { ...commonParts(expert ? form.common : defaultCommon()), task: "music.generate", input, content_language: "auto" });
     } catch (reason) { setError(reason); }
   };
   return (
     <CreateLayout purpose="music" onSubmit={submit} submitLabel={t("fk.create")} disabled={gated} error={error}>
-      <SetupGate capability="music.generate" component={aceMusic ? ACEMUSIC_COMPONENT : undefined} />
-      {aceMusic && <AceMusicCredit />}
+      <SetupGate capability="music.generate" />
+      <AceMusicCredit />
       <Field label={t("music.prompt")} htmlFor="music-prompt">
         <TextArea id="music-prompt" rows={3} maxLength={2000} value={form.prompt} placeholder={t("music.promptPlaceholder")}
           onChange={(event) => musicForm.set({ prompt: event.target.value })} />
@@ -378,15 +375,8 @@ export function MusicForm() {
       )}
       <Checkbox checked={form.loop} onChange={(loop) => musicForm.set({ loop })}>{t("sound.loop")}</Checkbox>
       {form.loop && <p className="fk-hint">{t("sound.loopHint")}</p>}
-      <ExpertHint items={[t("music.engine"), t("length.exact"), t("music.bpm"), t("adv.quality")]} />
+      <ExpertHint items={[t("length.exact"), t("music.bpm"), t("adv.quality")]} />
       <ExpertOnly>
-        <Field label={t("music.engine")} hint={aceMusic ? t("music.engineAceMusicHint") : t("music.engineHint")}>
-          <Chips label={t("music.engine")} value={form.engine} onChange={(engine) => musicForm.set({ engine })}
-            choices={[
-              { value: ACE_STEP_ENGINE, label: t("engine.aceStep") },
-              { value: ACEMUSIC_ENGINE, label: aceMusicInstalled ? t("engine.aceMusic") : t("engine.aceMusicMissing"), disabled: !aceMusicInstalled && !aceMusic },
-            ]} />
-        </Field>
         <div className="fk-cols">
           <Field label={t("music.lengthExact", { min: MUSIC_MIN_SEC, max: MUSIC_MAX_SEC })} htmlFor="music-seconds">
             <TextInput id="music-seconds" type="number" inputMode="decimal" min={MUSIC_MIN_SEC} max={MUSIC_MAX_SEC} step={0.2} value={String(form.seconds)}
@@ -401,7 +391,7 @@ export function MusicForm() {
         <p className="fk-hint">{t("music.lengthExactHint")}</p>
         <Chips label={t("music.bpm")} value={form.bpm} onChange={(bpm) => musicForm.set({ bpm })}
           choices={[{ value: "", label: t("adv.unset") }, { value: "80", label: t("music.bpmSlow") }, { value: "110", label: t("music.bpmMedium") }, { value: "140", label: t("music.bpmFast") }]} />
-        {vocal && !aceMusic && (
+        {vocal && (
           <Field label={t("music.vocalLanguage")} htmlFor="music-vocal-language" hint={t("music.vocalLanguageHint")}>
             <Select id="music-vocal-language" value={form.vocalLanguage} onChange={(vocalLanguage) => musicForm.set({ vocalLanguage })}
               options={VOCAL_LANGUAGES.map((item) => ({ value: item.id, label: item.text ?? (item.id === "auto" ? t("music.vocalLanguageAuto") : t(`language.${item.id}`)) }))} />

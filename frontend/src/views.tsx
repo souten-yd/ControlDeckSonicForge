@@ -261,8 +261,8 @@ export function SettingsView() {
       if (!terms && !componentState("game-audio").available) { setError({ code: "terms_required" }); return; }
       accepted.push(STABILITY_TERMS);
     }
-    if (profile === "music-acemusic") {
-      if (!aceTerms && !componentState("music-acemusic").available) { setError({ code: "terms_required" }); return; }
+    if (profile === "music" || profile === "full-studio") {
+      if (!aceTerms && !componentState("music").available) { setError({ code: "terms_required" }); return; }
       accepted.push(ACEMUSIC_TERMS);
     }
     try {
@@ -289,7 +289,7 @@ export function SettingsView() {
           {SETUP_COMPONENTS.filter((component) => expert || !component.expert).map((component) => {
             const state = componentState(component.id);
             const needsTerms = component.id === "game-audio" && state.known && !state.available;
-            const needsAceTerms = component.id === "music-acemusic" && state.known && !state.available;
+            const needsAceTerms = component.id === "music" && state.known && !state.available;
             return (
               <ListItem key={component.id} align="start" title={<Row>{t(`component.${component.id}`)}<Badge tone={state.tone}>{state.label}</Badge></Row>} sub={t(`component.${component.id}.detail`)}
                 side={component.profile && state.known ? (

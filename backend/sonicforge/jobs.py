@@ -43,8 +43,6 @@ from . import audio_loop, readings, speech_check
 # 何が起きたのかは一行も分からなかった。列は Text なので長さの制約は無い。
 FAILURE_MESSAGE_CHARS = 4000
 
-MUSIC_MINIMUM_VRAM_BYTES = 8 * 1024**3
-
 # 高品質の engine が GPU に要る量（測り方は docs/19-hq-audio-models.md）。
 # Irodori: 2026-12-08 の実測で torch の割り当ての山は 1.5〜1.9 GiB（9 行・bf16）。
 # process 全体（キャッシュ・codec を含む）は測っていないので、余裕を見て 4 GiB のままにする。
@@ -497,13 +495,6 @@ class JobManager:
         # 新しい task を足した途端に、測ってもいないのに 20 GiB・占有で申告される。
         # 音楽は名前で名指しし、知らない task は見積りが無いと言って断る。
         is_music = task.startswith("music.")
-        if is_music and engine is None and getattr(self, "settings", None) is not None:
-            # engine を選んでいなくても、ACE-Step が無く ACE Music だけの機械では ACE Music で作る
-            # （route と同じ判断）。見積りだけ ACE-Step のままだと、起動の山 27.8 GiB を借りない。
-            try:
-                engine = route(self.settings, task, request.get("content_language", "auto"), None)[0]
-            except WorkerError:
-                engine = None
         if task == "speech.tts.synthesize" and engine == "tts.gpt-sovits":
             # 実測 1,612,531,200 bytes（R9700 / gfx1201、3 回目）。
             peak = 1_612_531_200
@@ -529,25 +520,16 @@ class JobManager:
             peak = 4 * 1024**3          # CPU 経路なので lease は取らない
             runtime = 180
             residency = "sonicforge:stable-audio-3"
-        elif is_music and engine == ACEMUSIC_ENGINE:
+        elif is_music:
+            # ACE Music v1 Flash だけ（0.13.0 で ACE-Step を消した）。
             peak = ACEMUSIC_PEAK_BYTES
             # 起動 約 135 秒 + 曲（45 秒の曲で約 19 秒）。温まっていれば後者だけ。
             runtime = 420
             residency = "sonicforge:acemusic"
-        elif not is_music:
+        else:
             raise WorkerError(
                 f"no measured GPU estimate for task {task}; add one before routing it to the GPU"
             )
-        else:
-            # 実測（2026-09-06、gfx1201 / R9700、GPU 単独占有、30 秒の生成）:
-            #   上限なし              19,663 MiB（2 分 46 秒）
-            #   MAX_CUDA_VRAM=20      16,600 MiB
-            # 以前の 13 GiB は約 7 GB 過小で、broker は「入る」と判じて部分的な
-            # 予算を貸していた。ACE-Step は貸された枠を見ずに読み込むので、
-            # そのまま OOM で落ちる。申告は実測に合わせる。
-            peak = 20 * 1024**3
-            runtime = 300
-            residency = "sonicforge:ace-step-1.5"
         return {
             "job_id": host_job_id,
             "device": request.get("routing", {}).get("device") or "auto",
@@ -557,14 +539,6 @@ class JobManager:
                 "cold_load_peak_bytes": peak,
                 "headroom_bytes": 512 * 1024**2,
                 "confidence": "low",
-                # 全部載らなくても、これだけあれば動ける下限。
-                #
-                # DiT を int8 にして、実行する部品だけを順に VRAM へ送る形
-                # （offload）なら、実測 8.47 GiB で 30 秒の曲を作れた。LLM が
-                # 22.9 GiB を持ったままでも入る。下限を申告しないと broker は
-                # 「20 GiB 全部か、さもなくば待て」しか選べず、LLM が使用中の
-                # 間はずっと待つ（実測: 9 分待っても進まない）。
-                **({"minimum_bytes": MUSIC_MINIMUM_VRAM_BYTES} if is_music and engine != ACEMUSIC_ENGINE else {}),
             },
             # 音楽だけ device を占有する。20 GiB を要るので、LLM が載ったままでは
             # そもそも同居できない。以前 exclusive を諦めて shared-safe にしていたのは、

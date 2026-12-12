@@ -240,9 +240,9 @@ def ensure_service() -> tuple[int, bool, float]:
             _write_state(paths["state"], old, "running")
             return old, False, 0.0
     if not paths["binary"].is_file():
-        raise RuntimeError(f"the acemusic program is missing: {paths['binary']} (setup: music-acemusic)")
+        raise RuntimeError(f"the acemusic program is missing: {paths['binary']} (setup: music)")
     if not (paths["models"] / "lm").is_dir():
-        raise RuntimeError(f"ACE Music models are missing: {paths['models']} (setup: music-acemusic)")
+        raise RuntimeError(f"ACE Music models are missing: {paths['models']} (setup: music)")
     for sub in ("songs", "xdg-config", "xdg-data"):
         (paths["home"] / sub).mkdir(parents=True, exist_ok=True)
     port = _free_port()

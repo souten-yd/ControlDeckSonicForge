@@ -1,9 +1,9 @@
-# 21 ACE Music v1 Flash（音楽の生成の選べる engine）
+# 21 ACE Music v1 Flash（音楽の唯一の engine）
 
 2026-12-12 に追加（0.13.0）。**ACE Music** は https://acemusic.ai 、モデルは
 https://huggingface.co/ACE-Music/ACE-Music-V1-Flash （TimeDomain, Inc.）。歌入りの曲・楽器だけの曲を作る
-音楽のモデルなので、`music.generate` の engine として足した。効果音（MOSS・Stable Audio 3）は変えない。
-既存の ACE-Step（`music.ace-step-1.5`）は**既定のまま**で、`routing.engine` で選ぶ。
+音楽のモデル。利用者の決定（2026-12-12）で **ACE-Step を機能ごと消し、これが `music.generate` の唯一の engine** になった。
+効果音（MOSS・Stable Audio 3）は変えない。engine を選ぶ欄は無い（`routing.engine` に以前の `music.ace-step-1.5` が来ても ACE Music へ読み替える）。
 
 ## 出所の表示（ライセンス第 3 節・必須）
 
@@ -12,7 +12,7 @@ https://huggingface.co/ACE-Music/ACE-Music-V1-Flash （TimeDomain, Inc.）。歌
 
 | 出す場所 | 内容 |
 |---|---|
-| 音楽の画面（ACE Music を選んだとき） | 「この曲は **ACE Music**（https://acemusic.ai）v1 Flash で作ります…」＋モデルの配布元（Hugging Face）へのリンク。補足文字と同じ大きさ・同じ色の常時表示（hover だけにしない） |
+| 音楽の画面 | 常に。「この曲は **ACE Music**（https://acemusic.ai）v1 Flash で作ります…」＋モデルの配布元（Hugging Face）へのリンク。補足文字と同じ大きさ・同じ色の常時表示（hover だけにしない） |
 | 設定画面（about・credits の役） | 常に 1 行（「音楽の生成には ACE Music（acemusic.ai）を選べます」＋リンク） |
 | CLI の `--help` / `--version` | 名前とアドレス |
 | README・この文書・MCP のスキーマ（`schemas/generate-request.json`） | 名前とアドレス |
@@ -21,11 +21,11 @@ https://huggingface.co/ACE-Music/ACE-Music-V1-Flash （TimeDomain, Inc.）。歌
 
 そのほかの守ること: **生成した音声で他のモデルを学習してはいけない**（Model Derivative の定義）。音楽の生成を
 **主な目的とするサービス**として他人へ提供するには別のライセンスが要る（第 4 節 3。SonicForge は個人の利用）。
-重みの取得は同意（`music-acemusic` の画面の同意・`--accept-term acemusic-v1-flash-community-license`）が先。
+重みの取得は同意（設定の「音楽」の同意・`--accept-term acemusic-v1-flash-community-license`）が先。
 
-## 実行環境 `runtimes/music-acemusic-rocm`
+## 実行環境 `runtimes/music-acemusic-rocm`（component `music`）
 
-ACE-Step の `music-rocm`（torch 2.10・Python 3.11/3.12）とは**混ぜない別の venv**。上流の docs/INSTALL.md
+他の runtime（torch 2.10 など）とは**混ぜない別の venv**。上流の docs/INSTALL.md
 （Linux with an AMD GPU）が検証した組み合わせを、同じ手順で作る（`setup.py` の `_provision_acemusic`）。
 
 1. `uv venv --python 3.14`（uv は PATH に無ければ `cache/uv-boot` へ固定の版を入れる）
@@ -63,7 +63,7 @@ venv はキャッシュへのハードリンクで、容量が増えない。別
 ## GPU の貸し借り
 
 - ホストへの申告: 起動中の山 **28 GiB**（実測 27.8）・`exclusive-preferred`・小さい枠へ落とす道は無い（`minimum_bytes` なし）。
-  residency は `sonicforge:acemusic`。ACE-Step が無く ACE Music だけの機械では、engine を選ばなくても同じ申告になる。
+  residency は `sonicforge:acemusic`。
 - 常駐: 温まった service は約 16.4 GiB を握る。`_WARM_ENGINES` に入れ、`/addon/v1/resources/residency` に（17 GiB の目安で）載せる。
   誰も使わない時間（`WARM_IDLE_SEC` 既定 180 秒）・ホストの `step-aside`（走っていないとき）で降ろす。降ろすと worker が service を止める。
   **走っている曲は切らない。**
@@ -73,8 +73,15 @@ venv はキャッシュへのハードリンクで、容量が増えない。別
 起動 約 135 秒・起動中の VRAM 最大 27.8 GiB。45 秒の曲 約 19 秒・生成中 最大 16.4 GiB（lm=vllm bf16、DiT・decoder は PyTorch）。
 SonicForge 経由の実測は implementation-status の 0.13.0 を見る。
 
-## 選び方
+## 移行（ACE-Step の撤去）
 
-- 画面: 音楽 → エキスパート → エンジン（ACE-Step 1.5 / ACE Music v1 Flash）。未準備なら設定の「音楽（ACE Music）」で同意して入れる。
-- API / MCP: `routing.engine = "music.acemusic-v1-flash"`（`sonic.generate` の `routing`）。
-- 準備: `./sf.sh setup apply music-acemusic --accept-term acemusic-v1-flash-community-license`。
+- 消したもの: `worker_packs/acestep`・`runtimes/music-rocm`・setup の ACE-Step の定義（取得・smoke・int8/offload の道）・関係する試験と画面（エンジン欄）。
+- 読み替え: `routing.engine` が `music.ace-step-1.5` など ACE-Step の指定、`routing.model` が `acestep-*` の音楽の依頼は、受付で ACE Music へ読み替える（落とさない）。保存済みの依頼を再実行する経路も、音楽は常に ACE Music へ行く。
+- 状態: 0.12.x までに ACE-Step を入れた機械の `music` の行（実行環境が `music-rocm`）は、`missing` として扱う（画面は「準備が要る」と出し、ジョブを落とさない）。設定の「音楽」から入れ直す。
+- 片付け: 新しい音楽の runtime が入ると、自動で ACE-Step の物を消す（`setup.purge_legacy_music`）。手で消すなら `sonic-forge purge-ace-step [--dry-run]`。対象: `runtime-state/music-rocm`（約 14GB）・`runtime-state/.music-rocm.previous`・`models/ace-step`（約 5〜10GB）・`cache/ace-step`。
+
+## 準備と使い方
+
+- 画面: 設定の「音楽」で同意して入れる。音楽の画面には出所のリンクが常に出る。
+- API / MCP: `sonic.generate` の `task: "music.generate"`（`routing` は不要）。
+- 準備: `./sf.sh setup apply music --accept-term acemusic-v1-flash-community-license`。

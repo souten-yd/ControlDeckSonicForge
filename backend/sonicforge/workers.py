@@ -47,7 +47,7 @@ class WorkerError(RuntimeError):
 # 選んだときだけ使う高品質の engine。既定の道（Qwen3-TTS・Stable Audio）は変えない。
 IRODORI_ENGINE = "tts.irodori"  # tts_models.IRODORI_ENGINE と同じ
 MOSS_SFX_ENGINE = "audio.moss-sfx"
-# ACE Music v1 Flash。選んだときだけ使う音楽の engine（既定は ACE-Step のまま）。
+# ACE Music v1 Flash。音楽の唯一の engine（0.13.0 で ACE-Step を消した）。
 ACEMUSIC_ENGINE = "music.acemusic-v1-flash"
 ACEMUSIC_RUNTIME_ID = "music-acemusic-rocm"
 
@@ -110,15 +110,19 @@ def route(
             py,
             settings.repo_root / "worker_packs/whisper/worker.py",
         )
-    if task.startswith("music.") and routing_engine == ACEMUSIC_ENGINE:
+    if task.startswith("music."):
+        # 音楽は ACE Music だけ。routing.engine に何が書かれていても（保存済みの依頼にある
+        # music.ace-step-1.5 など）ここへ寄せる。
         py = _runtime_python(settings, ACEMUSIC_RUNTIME_ID)
-        if not py:
-            raise WorkerError("ACE Music runtime is not installed (setup: music-acemusic)")
-        return (
-            ACEMUSIC_ENGINE,
-            py,
-            settings.repo_root / "worker_packs/acemusic/worker.py",
-        )
+        if py:
+            return (
+                ACEMUSIC_ENGINE,
+                py,
+                settings.repo_root / "worker_packs/acemusic/worker.py",
+            )
+        command = os.environ.get("SONICFORGE_MUSIC_COMMAND")
+        if not command:
+            raise WorkerError("ACE Music runtime is not installed (setup: music)")
     if task.startswith("audio.") and routing_engine == MOSS_SFX_ENGINE:
         py = _runtime_python(settings, "sfx-moss-rocm")
         if not py:
@@ -138,22 +142,6 @@ def route(
             )
         env_name = "SONICFORGE_GAME_AUDIO_COMMAND"
     else:
-        py = _runtime_python(settings, "music-rocm")
-        if py:
-            return (
-                "music.ace-step-1.5",
-                py,
-                settings.repo_root / "worker_packs/acestep/worker.py",
-            )
-        # ACE-Step が入っていない機械で ACE Music だけ入っているなら、そちらで作る。ACE-Step が
-        # あるときは従来どおり ACE-Step（既定は変えない）。
-        py = _runtime_python(settings, ACEMUSIC_RUNTIME_ID)
-        if py and not os.environ.get("SONICFORGE_MUSIC_COMMAND"):
-            return (
-                ACEMUSIC_ENGINE,
-                py,
-                settings.repo_root / "worker_packs/acemusic/worker.py",
-            )
         env_name = "SONICFORGE_MUSIC_COMMAND"
 
     command = os.environ.get(env_name)
@@ -210,34 +198,13 @@ def _close_process_transport(proc: asyncio.subprocess.Process) -> None:
 def _worker_environment(
     settings: Settings, engine_id: str | None = None
 ) -> dict[str, str]:
-    ace_project_root = settings.cache_dir / "ace-step"
     env = {
         **os.environ,
         "PYTHONPATH": str(settings.repo_root),
         "HF_HOME": str(settings.models_dir / "huggingface"),
-        "ACESTEP_PROJECT_ROOT": str(ace_project_root),
-        "ACESTEP_CHECKPOINTS_DIR": str(settings.models_dir / "ace-step"),
         "XDG_CACHE_HOME": str(settings.cache_dir),
         "SONICFORGE_GPT_SOVITS_ROOT": str(settings.models_dir / "gpt-sovits"),
     }
-    if engine_id == "music.ace-step-1.5":
-        # ACE-Step はカード全体の容量だけを見て構成を決める。31.86 GiB を見ると
-        # 「独占できる」と判じ、オフロードも量子化も切って青天井で使う。他の
-        # プロセスが載っていることは考慮されない。
-        #
-        # 実測（2026-09-06、R9700、GPU 単独占有、30 秒の生成）:
-        #   未設定（tier=unlimited）  19,663 MiB / 2 分 46 秒
-        #   MAX_CUDA_VRAM=20（tier6b）16,600 MiB / 1 分 40 秒
-        #   MAX_CUDA_VRAM=16（tier6a）16,602 MiB ← INT8 量子化が入るが減らない
-        # 16 は量子化のぶん音質を損なうだけで VRAM は 2 MiB しか変わらないので
-        # 選ばない。20 は量子化なし（bf16 のまま）で約 3 GB 減り、速度も上がる。
-        #
-        # **ただしこれは GPU を独占できるときの話である。** ここは既定値であって、
-        # 実際に使ってよい枠は要求ごとに違う。worker が枠（broker の貸出、または
-        # 実測した空き）を見て、この値を上書きする。上書きしないままだと、LLM が
-        # 22.9 GiB を持っていても ACE-Step は 20 GiB 使える前提で構成を組み、
-        # 読み込みの途中で OOM する（実測 2026-09-15）。
-        env["MAX_CUDA_VRAM"] = "20"
     if engine_id == ACEMUSIC_ENGINE:
         # service と曲の置き場・設定は SonicForge の cache の中に閉じる（利用者の ~/.config や
         # ~/.local/share を使わない）。models は setup が置いた場所。生成は cache のみで、
@@ -330,19 +297,11 @@ async def _stderr_tail(stream: asyncio.StreamReader | None) -> bytes:
 # 間は約 16 GiB を握るので、誰も使わない時間（WARM_IDLE_SEC）が続いたら降ろし、
 # 場所が要るとき（release_idle_now）にも降ろす。降ろすときは worker が service を止める。
 _WARM_ENGINES = frozenset({"tts.qwen3", "tts.gpt-sovits", "asr.whisper", IRODORI_ENGINE, ACEMUSIC_ENGINE})
-# 枠を絞って走るときだけ、続けて作る間そのまま抱えておいてよい engine。
-#
-# 音楽をふだん抱えないのは、載せたままだと 31.9GiB のカードで画像や他の音楽の
-# 枠を削るからである。int8 + 送り出しで走るときは事情が違う——重みは RAM に
-# 置いて、実行する部品だけを VRAM へ送る形なので、生成の合間に VRAM を握って
-# いない。2 本目からモデルを読み直す必要も無い（読み直すと 30 秒の曲で 40 秒
-# 前後が丸々増える）。
-_SMALL_BUDGET_WARM_ENGINES = frozenset({"music.ace-step-1.5"})
 # batch のあいだだけ抱える engine。ここに載せてよいのは、1 要求 1 応答で次を待つ
 # ように書かれた worker だけである。`external` は運用者が差し替える任意の
 # コマンドで、次の要求を待つ保証が無いので入れない（待てば応答が来ないまま
 # 止まる）。
-_BATCH_WARM_ENGINES = frozenset({"audio.stable-audio-3", "music.ace-step-1.5", "fake", MOSS_SFX_ENGINE})
+_BATCH_WARM_ENGINES = frozenset({"audio.stable-audio-3", ACEMUSIC_ENGINE, "fake", MOSS_SFX_ENGINE})
 _warm: dict[tuple, asyncio.subprocess.Process] = {}
 # 常駐を抱えたままにする長さ。過ぎたら降ろす。
 #
@@ -433,7 +392,6 @@ async def retire_warm_workers() -> None:
 #   tts    2026-09-05  Qwen3-TTS 0.6B CustomVoice で 1.5〜2 GiB
 #   sfx    2026-09-14  Stable Audio 3 small で約 3 GiB
 _ENGINE_VRAM_ESTIMATE: dict[str, int] = {
-    "music.ace-step-1.5": 8 * 1024**3,
     # 2026-12-12 実測（R9700）: service が温まった状態で約 16.4 GiB（起動中の山は 27.8 GiB）。
     ACEMUSIC_ENGINE: 17 * 1024**3,
     "tts.qwen3": 2 * 1024**3,
@@ -485,10 +443,9 @@ async def release_idle_now() -> tuple[list[str], int]:
 async def retire_transient_workers() -> None:
     """batch のあいだだけ抱えていた engine を降ろす。常駐が本業のものは残す。
 
-    枠を絞って走っている音楽は残す。VRAM を握っていないので、他の仕事の邪魔を
-    しない。使われなくなれば WARM_IDLE_SEC の掃除が降ろす。
+    常駐が本業のもの（speech と ACE Music）は残す。使われなくなれば WARM_IDLE_SEC の掃除が降ろす。
     """
-    keep = _WARM_ENGINES | _SMALL_BUDGET_WARM_ENGINES
+    keep = _WARM_ENGINES
     await _retire([key for key in _warm if key[0] not in keep])
 
 
@@ -560,11 +517,9 @@ async def execute(
         argv = [str(python), str(script)]
     env = _worker_environment(settings, engine_id)
     key = _warm_key(engine_id, argv, env)
-    small_budget = bool(request.get("_internal_granted_vram_bytes"))
     keep = (
         engine_id in _WARM_ENGINES
         or (_hold_all_warm > 0 and engine_id in _BATCH_WARM_ENGINES)
-        or (small_budget and engine_id in _SMALL_BUDGET_WARM_ENGINES)
     )
     proc = _warm.get(key) if keep else None
     if proc is not None and proc.returncode is not None:

@@ -26,11 +26,11 @@ class _Proc:
 
 
 def test_what_is_held_is_declared():
-    key = ("music.ace-step-1.5", ("x",), "{}")
+    key = ("music.acemusic-v1-flash", ("x",), "{}")
     workers._warm[key] = _Proc()
     try:
         held = workers.held_engines()
-        assert held["music.ace-step-1.5"] > 0
+        assert held["music.acemusic-v1-flash"] > 0
     finally:
         workers._warm.pop(key, None)
 
@@ -41,13 +41,13 @@ def test_nothing_held_means_nothing_declared():
 
 
 def test_an_idle_engine_is_released_without_waiting_for_the_clock():
-    key = ("music.ace-step-1.5", ("x",), "{}")
+    key = ("music.acemusic-v1-flash", ("x",), "{}")
     workers._warm[key] = _Proc()
     # 使ったばかり。掃除の時計から見ればまだ降ろす番ではない。
     workers._warm_used_at[key] = float("inf")
     try:
         engines, freed = asyncio.run(workers.release_idle_now())
-        assert engines == ["music.ace-step-1.5"]
+        assert engines == ["music.acemusic-v1-flash"]
         assert freed > 0
         assert key not in workers._warm
     finally:
@@ -57,7 +57,7 @@ def test_an_idle_engine_is_released_without_waiting_for_the_clock():
 
 def test_a_running_engine_is_not_taken_away():
     """使用中のものを取り上げても、取り上げられた側が落ちるだけで取り合いは解決しない。"""
-    key = ("music.ace-step-1.5", ("x",), "{}")
+    key = ("music.acemusic-v1-flash", ("x",), "{}")
     workers._warm[key] = _Proc()
     workers._warm_busy.add(key)
     try:
@@ -71,7 +71,7 @@ def test_a_running_engine_is_not_taken_away():
 
 def test_a_declared_batch_is_left_alone():
     """続きがあると宣言されている最中に降ろすと、次の 1 件がまた読み直す。"""
-    key = ("music.ace-step-1.5", ("x",), "{}")
+    key = ("music.acemusic-v1-flash", ("x",), "{}")
     workers._warm[key] = _Proc()
     workers._hold_all_warm = 1
     try:
@@ -91,14 +91,14 @@ def test_the_host_can_ask_over_http(env):
         assert residency["estimated"] is True
         assert residency["reserved_bytes"] == 0
 
-        key = ("music.ace-step-1.5", ("x",), "{}")
+        key = ("music.acemusic-v1-flash", ("x",), "{}")
         workers._warm[key] = _Proc()
         try:
             residency = c.get("/addon/v1/resources/residency").json()
             assert residency["reserved_bytes"] > 0
             answer = c.post("/addon/v1/resources/step-aside").json()
             assert answer["released"] is True
-            assert answer["engines"] == ["music.ace-step-1.5"]
+            assert answer["engines"] == ["music.acemusic-v1-flash"]
             assert answer["freed_bytes"] > 0
         finally:
             workers._warm.pop(key, None)

@@ -16,21 +16,20 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from .config import Settings
+from .capabilities import effective_state
 from .db import SetupComponent
 
 PROFILE_COMPONENTS = {
     "speech-essentials": ["speech-essentials"],
     "gpt-sovits": ["gpt-sovits"],
     "game-audio": ["game-audio"],
+    # 音楽は ACE Music v1 Flash だけ（0.13.0 で ACE-Step を消した）。
     "music": ["music"],
-    # ACE Music v1 Flash（歌入り・楽器だけの曲）。ACE-Step の music とは別の部品・別の runtime で、
-    # 選んだときだけ使う（既定の ACE-Step は変えない）。
-    "music-acemusic": ["music-acemusic"],
     "full-studio": ["speech-essentials", "gpt-sovits", "game-audio", "music", "speech-check"],
     # 読み上げの後の検査（日本語 ASR とかなの照合）。CPU だけで動く。
     "speech-check": ["speech-check"],
     # 高品質の追加の部品。どれも GPU（ROCm）で動かし、既定の道（Qwen3-TTS・
-    # Stable Audio・ACE-Step）は変えない。選んだときだけ使う。
+    # Stable Audio）は変えない。選んだときだけ使う。
     "sfx-moss": ["sfx-moss"],
     "tts-irodori": ["tts-irodori"],
     "hq-audio": ["sfx-moss", "tts-irodori", "speech-check"],
@@ -46,8 +45,6 @@ GPT_SOVITS_MODEL = "lj1995/GPT-SoVITS"
 KOTOBA_WHISPER = "kotoba-tech/kotoba-whisper-v2.0"
 WHISPER_TURBO = "openai/whisper-large-v3-turbo"
 STABLE_AUDIO_SMALL_SFX = "stabilityai/stable-audio-3-small-sfx"
-ACESTEP_DIT = "acestep-v15-turbo"
-ACESTEP_LM = "acestep-5Hz-lm-0.6B"
 MOSS_SFX = "OpenMOSS-Team/MOSS-SoundEffect-v2.0"
 # ACE Music v1 Flash（TimeDomain, Inc.）。重みは Community License（docs/21）。コードは Apache-2.0。
 # 出所のリンクを使う画面・help・文書に出す決まり（ライセンスの第 3 節）。
@@ -362,23 +359,6 @@ def runtime_specs(
         specs.append(
             RuntimeSpec(
                 "music",
-                "music-rocm",
-                settings.repo_root / "runtimes" / "music-rocm" / "requirements.txt",
-                14_000_000_000,
-                extra_install=(
-                    "git+https://github.com/ace-step/ACE-Step-1.5@14c0211d5a0653b0f63e27686f4c3f151b4d8629",
-                ),
-                # optimum.quanto は小さい枠の道でだけ使う。整備の時点で import を確かめないと、
-                # GPU が空いている間は気づけず、混んだときに初めて落ちる。
-                smoke_imports=("torch", "acestep", "optimum.quanto"),
-                engine_models=(ACESTEP_DIT, ACESTEP_LM),
-            )
-        )
-
-    if "music-acemusic" in components:
-        specs.append(
-            RuntimeSpec(
-                "music-acemusic",
                 ACEMUSIC_RUNTIME_ID,
                 settings.repo_root / "runtimes" / ACEMUSIC_RUNTIME_ID / "requirements.txt",
                 # venv 約 20GB（torch・vLLM の ROCm 版）+ 重み 約 10GB + uv のキャッシュ（別の
@@ -435,9 +415,9 @@ def runtime_specs(
 
 
 # GPU でだけ確かめた部品。CPU でも import はできるが、速さも出来も測っていない。
-GPU_ONLY_COMPONENTS = frozenset({"sfx-moss", "tts-irodori", "music-acemusic"})
+GPU_ONLY_COMPONENTS = frozenset({"sfx-moss", "tts-irodori", "music"})
 STATUS_COMPONENTS = (
-    "core", "speech-essentials", "gpt-sovits", "game-audio", "music", "music-acemusic", "sfx-moss", "tts-irodori",
+    "core", "speech-essentials", "gpt-sovits", "game-audio", "music", "sfx-moss", "tts-irodori",
     "speech-check",
 )
 
@@ -447,21 +427,62 @@ def _blockers(specs: list[RuntimeSpec]) -> list[str]:
     for spec in specs:
         if not spec.requirements.is_file():
             result.append(f"missing runtime requirements: {spec.runtime_id}")
-        if spec.component == "music" and detect_backend() != "rocm":
-            result.append(
-                "Music pack currently requires the experimental Linux ROCm route"
-            )
         if spec.component == "gpt-sovits" and detect_backend() != "rocm":
             result.append("GPT-SoVITS currently requires the Linux ROCm route")
         if spec.component in GPU_ONLY_COMPONENTS and detect_backend() != "rocm":
             result.append(f"{spec.component} currently requires the Linux ROCm route")
-        if spec.component == "music-acemusic" and shutil.which("git") is None:
+        if spec.component == "music" and shutil.which("git") is None:
             result.append("ACE Music runtime requires git")
         if spec.component == "sfx-moss" and sys.version_info[:2] < (3, 12):
             result.append("MOSS-SoundEffect runtime requires Python 3.12 or newer")
-        if spec.component == "music" and not (3, 11) <= sys.version_info[:2] < (3, 13):
-            result.append("ACE-Step runtime requires Python 3.11 or 3.12")
     return result
+
+
+# ---- ACE-Step の撤去（0.13.0）------------------------------------------------
+# 音楽は ACE Music v1 Flash だけになった。以前の導入先に残る ACE-Step の物は、新しい音楽の runtime が
+# 入ったあとに消す（先に消すと、入れ直しに失敗したとき音楽が何も無くなる）。
+
+
+def legacy_music_paths(settings: Settings) -> list[Path]:
+    """ACE-Step が置いた物（実行環境・前の版の退避・重み・作業の置き場）。存在するものだけ返す。"""
+    candidates = [
+        settings.runtime_dir / "music-rocm",
+        settings.runtime_dir / ".music-rocm.previous",
+        settings.models_dir / "ace-step",
+        settings.cache_dir / "ace-step",
+    ]
+    return [path for path in candidates if path.exists() or path.is_symlink()]
+
+
+def _tree_bytes(path: Path) -> int:
+    if path.is_symlink() or path.is_file():
+        return 0 if path.is_symlink() else path.stat().st_size
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += (Path(root) / name).lstat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def purge_legacy_music(settings: Settings, *, dry_run: bool = False) -> list[dict]:
+    """ACE-Step の実行環境と重みを消す。消した（dry_run なら消す）物と大きさを返す。
+
+    symlink は辿らずリンクだけを外す。新しい音楽の runtime（music-acemusic-rocm）が使える
+    ときだけ呼ぶこと（apply が呼ぶ）。
+    """
+    removed: list[dict] = []
+    for path in legacy_music_paths(settings):
+        size = _tree_bytes(path)
+        if not dry_run:
+            if path.is_symlink() or path.is_file():
+                path.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(path, ignore_errors=True)
+        removed.append({"path": str(path), "bytes": size})
+    return removed
 
 
 def status(session: Session) -> dict:
@@ -477,11 +498,11 @@ def status(session: Session) -> dict:
             {
                 "id": cid,
                 "state": (
-                    rows[cid].state
+                    effective_state(rows[cid])
                     if cid in rows
                     else ("available" if cid == "core" else "missing")
                 ),
-                "detail": rows[cid].detail if cid in rows else {},
+                "detail": rows[cid].detail if cid in rows and effective_state(rows[cid]) == rows[cid].state else {},
             }
             for cid in STATUS_COMPONENTS
         ],
@@ -522,17 +543,12 @@ def plan(
         "required_bytes_estimate": sum(s.estimated_bytes for s in specs),
         "components": components,
         "warnings": (
-            ["Music on ROCm is experimental until target-hardware evidence is recorded."]
-            if any(s.component == "music" for s in specs)
-            else []
-        )
-        + (
             [
                 "ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community License "
                 f"({ACEMUSIC_MODEL_URL}); the screens that use it link to {ACEMUSIC_SITE}. "
                 "Its output may not be used to train other models."
             ]
-            if any(s.component == "music-acemusic" for s in specs)
+            if any(s.component == "music" for s in specs)
             else []
         ),
         "blockers": _blockers(specs),
@@ -752,38 +768,7 @@ async def _prepare_engine_models(
             if isinstance(value, list):
                 return value
         raise SetupError("GPT-SoVITS model preparation returned invalid metadata")
-    if spec.component != "music":
-        raise SetupError(f"unsupported engine model preparation: {spec.component}")
-    checkpoint_dir = settings.models_dir / "ace-step"
-    checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    code = (
-        "import json,sys\n"
-        "from pathlib import Path\n"
-        "from acestep.api.model_download import ensure_model_downloaded\n"
-        "root=Path(sys.argv[1]).resolve()\n"
-        "out=[]\n"
-        "for model in json.loads(sys.argv[2]):\n"
-        " p=Path(ensure_model_downloaded(model,str(root))).resolve()\n"
-        " if not p.exists(): raise RuntimeError(f'model preparation returned missing path: {p}')\n"
-        " out.append({'model':model,'path':str(p),'source':'acestep.model_download'})\n"
-        "print(json.dumps(out))"
-    )
-    raw = await _run_process(
-        [
-            str(python),
-            "-c",
-            code,
-            str(checkpoint_dir),
-            json.dumps(list(spec.engine_models)),
-        ],
-        env=env,
-        capture=True,
-    )
-    try:
-        value = json.loads(raw.strip().splitlines()[-1])
-    except (json.JSONDecodeError, IndexError) as exc:
-        raise SetupError("ACE-Step model preparation returned invalid metadata") from exc
-    return value if isinstance(value, list) else []
+    raise SetupError(f"unsupported engine model preparation: {spec.component}")
 
 
 def _reusable_runtime(settings: Settings, spec: RuntimeSpec) -> dict | None:
@@ -922,7 +907,7 @@ async def _provision_acemusic(
 ) -> list[dict]:
     """ACE Music v1 Flash の runtime: uv の venv（Python 3.14・vLLM の ROCm 版）+ Rust の実行ファイル + 重み。
 
-    ACE-Step の music-rocm（torch 2.10・Python 3.11/3.12）とは混ぜない。別の venv に、公式の手順
+    ほかの runtime（torch 2.10 など）とは混ぜない。別の venv に、公式の手順
     （docs/INSTALL.md の「Linux with an AMD GPU」）どおりに入れる:
         uv venv --python 3.14
         uv pip install vllm==... --extra-index-url ...   （requirements.txt）
@@ -1046,8 +1031,6 @@ async def _build_runtime(settings: Settings, spec: RuntimeSpec) -> dict:
         # huggingface_hub reads either name depending on version.
         env["HF_TOKEN"] = str(token)
         env["HUGGING_FACE_HUB_TOKEN"] = str(token)
-    if spec.component == "music":
-        env["ACESTEP_CHECKPOINTS_DIR"] = str(settings.models_dir / "ace-step")
     try:
         if spec.installer == "acemusic":
             models = await _provision_acemusic(settings, spec, staging, env)
@@ -1131,6 +1114,9 @@ async def apply(
             gathered = component_results[spec.component]
             detail = gathered[0] if len(gathered) == 1 else {"runtimes": gathered}
             _upsert(session, spec.component, "available", detail)
+            if spec.component == "music":
+                # 新しい音楽が使えるので、ACE-Step の実行環境と重みを片付ける。
+                purge_legacy_music(settings)
         results.append({"component": spec.component, **result})
     if progress:
         await progress(1.0, "Setup complete")

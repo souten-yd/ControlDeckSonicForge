@@ -161,7 +161,7 @@ def test_models_are_offered_by_name_not_typed_from_memory(env):
             'tts.qwen3', 'tts.gpt-sovits', 'tts.irodori']
         assert by_task['speech.tts.synthesize']['engines'][1]['models'][0]['id'] == \
             'lj1995/GPT-SoVITS'
-        assert by_task['music.generate']['engine'] == 'music.ace-step-1.5'
+        assert by_task['music.generate']['engine'] == 'music.acemusic-v1-flash'
 
 def test_fake_generation_persists_asset(env):
     m=load_app()

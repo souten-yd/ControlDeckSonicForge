@@ -2,14 +2,15 @@
 
 目的:
   - 実行環境の定義（別の venv・版の固定・同意）が崩れないこと。ACE-Step の music-rocm と混ざらないこと。
-  - 選んだときだけ ACE Music が使われ、既定の ACE-Step が変わらないこと（ACE-Step が無い機械だけ引き継ぐ）。
+  - 音楽の依頼がすべて ACE Music へ行き、ACE-Step の指定（保存済みの依頼・古い呼び出し側）が落ちずに寄ること。
+  - ACE-Step を機能ごと消した移行（定義・実行環境・古い状態の読み替え・片付け）。
   - 担い手が、歌詞・楽器だけ・長さ・seed・bpm を service へ渡すこと（歌入りで歌詞を落とさない）。
   - 使わない時間が続いたら service を止めて GPU を返すこと。EOF・場所を空ける頼みでも止まること。
   - GPU の貸し借り（broker への申告・常駐の申告・退いてくれの頼み）に乗ること。
   - 出所のリンク（"ACE Music" → https://acemusic.ai）が画面・help・version に出ること。
 
-根拠: 2026-12-12 の利用者の依頼「ACE-Music V1 Flash を導入して。音楽か効果音か適切にあてはめて」。音楽の
-モデルなので music.generate の選べる engine として足した（docs/21-ace-music.md）。重みのライセンス
+根拠: 2026-12-12 の利用者の依頼「ACE-Music V1 Flash を導入して」と、同日の決定「ACE-Music を新しいメインとし、
+ACE Step は機能ごと消す」（docs/21-ace-music.md）。重みのライセンス
 （ACE Music v1 Flash Community License）の第 3 節が、使う画面・help/version・文書に出所のリンクを求める。
 
 GPU を使う試験は最後の 1 本だけで、SONICFORGE_ACEMUSIC_REAL=1 のときしか走らない（testharness.toml の決まり）。
@@ -65,10 +66,12 @@ def test_runtime_is_a_separate_pinned_uv_environment(env, monkeypatch):
     """ACE-Step の music-rocm（torch 2.10）と混ぜない。版・commit・実行ファイルの SHA-256 を固定する。"""
     monkeypatch.setattr(setup_mod, "detect_backend", lambda: "rocm")
     settings = load_settings()
-    [spec] = setup_mod.runtime_specs(settings, "music-acemusic")
-    [acestep] = setup_mod.runtime_specs(settings, "music")
-    assert spec.runtime_id == "music-acemusic-rocm" != acestep.runtime_id
-    assert spec.installer == "acemusic" and spec.component == "music-acemusic"
+    [spec] = setup_mod.runtime_specs(settings, "music")
+    assert spec.runtime_id == "music-acemusic-rocm"
+    assert spec.installer == "acemusic" and spec.component == "music"
+    # ACE-Step の定義は残っていない。
+    assert not hasattr(setup_mod, "ACESTEP_DIT") and not hasattr(setup_mod, "ACESTEP_LM")
+    assert "acestep" not in " ".join(spec.extra_install).lower() and not spec.engine_models
     assert {"torch", "vllm", "acemusic"} <= set(spec.smoke_imports)
     assert re.fullmatch(r"[0-9a-f]{40}", setup_mod.ACEMUSIC_COMMIT)
     assert re.fullmatch(r"[0-9a-f]{64}", setup_mod.ACEMUSIC_BINARY_SHA256)
@@ -91,31 +94,31 @@ def test_apply_refuses_without_accepting_the_license(env, monkeypatch):
     ensure_directories(settings)
     factory = make_session_factory(settings)
     with factory() as session, pytest.raises(setup_mod.SetupError, match="terms_required"):
-        asyncio.run(setup_mod.apply(settings, session, "music-acemusic"))
+        asyncio.run(setup_mod.apply(settings, session, "music"))
     with factory() as session:
         result = asyncio.run(
-            setup_mod.apply(settings, session, "music-acemusic", accepted_terms=[setup_mod.ACEMUSIC_LICENSE_ID])
+            setup_mod.apply(settings, session, "music", accepted_terms=[setup_mod.ACEMUSIC_LICENSE_ID])
         )
-    assert result["components"][0]["component"] == "music-acemusic"
+    assert result["components"][0]["component"] == "music"
 
 
 def test_plan_shows_size_license_and_needs_rocm(env, monkeypatch):
     monkeypatch.setattr(setup_mod, "detect_backend", lambda: "rocm")
     settings = load_settings()
     ensure_directories(settings)
-    plan = setup_mod.plan(settings, "music-acemusic")
+    plan = setup_mod.plan(settings, "music")
     assert plan["required_bytes_estimate"] >= 30_000_000_000
     assert plan["terms"] == [setup_mod.ACEMUSIC_LICENSE_ID]
     assert any("acemusic.ai" in warning for warning in plan["warnings"])
     monkeypatch.setattr(setup_mod, "detect_backend", lambda: "cpu")
-    specs = setup_mod.runtime_specs(settings, "music-acemusic")
-    assert any("music-acemusic" in blocker for blocker in setup_mod._blockers(specs))
+    specs = setup_mod.runtime_specs(settings, "music")
+    assert any("music" in blocker for blocker in setup_mod._blockers(specs))
 
 
 def test_fingerprint_does_not_follow_the_core_python(env, monkeypatch):
     """この runtime は uv が取る Python 3.14。核の Python が変わるたびに 20GB を作り直さない。"""
     monkeypatch.setattr(setup_mod, "detect_backend", lambda: "rocm")
-    [spec] = setup_mod.runtime_specs(load_settings(), "music-acemusic")
+    [spec] = setup_mod.runtime_specs(load_settings(), "music")
     first = setup_mod._fingerprint(spec)
     monkeypatch.setattr(setup_mod.sys, "version", "3.99.0 (fake)")
     assert setup_mod._fingerprint(spec) == first
@@ -143,10 +146,10 @@ def test_binary_is_checked_against_the_pinned_digest(tmp_path):
 
 
 def test_the_setup_api_and_cli_accept_the_new_profile():
-    body = SetupApplyRequest.model_validate({"profile": "music-acemusic", "components": [], "accepted_terms": []})
-    assert setup_mod.PROFILE_COMPONENTS[body.profile] == ["music-acemusic"]
-    SetupApplyRequest.model_validate({"profile": "custom", "components": ["music-acemusic"]})
-    assert "music-acemusic" in [c["id"] for c in _status_components()]
+    body = SetupApplyRequest.model_validate({"profile": "music", "components": [], "accepted_terms": []})
+    assert setup_mod.PROFILE_COMPONENTS[body.profile] == ["music"]
+    SetupApplyRequest.model_validate({"profile": "custom", "components": ["music"]})
+    assert "music" in [c["id"] for c in _status_components()]
 
 
 def _status_components():
@@ -161,35 +164,46 @@ def _status_components():
 # ---------------------------------------------------------------- 選び方（route・受付・一覧）
 
 
-def test_acemusic_is_used_only_when_chosen(env, monkeypatch):
+def test_every_music_request_goes_to_acemusic(env, monkeypatch):
     monkeypatch.setenv("SONICFORGE_ENABLE_FAKE", "0")
     monkeypatch.delenv("SONICFORGE_MUSIC_COMMAND", raising=False)
     settings = load_settings()
-    with pytest.raises(WorkerError, match="setup: music-acemusic"):
-        route(settings, "music.generate", "auto", ACEMUSIC_ENGINE)
-    _fake_runtime(settings, "music-rocm")
+    with pytest.raises(WorkerError, match="setup: music"):
+        route(settings, "music.generate", "auto")
     _fake_runtime(settings, "music-acemusic-rocm")
-    # 選ばなければ ACE-Step のまま（既定は変えない）。
-    assert route(settings, "music.generate", "auto")[0] == "music.ace-step-1.5"
-    engine, python, script = route(settings, "music.generate", "auto", ACEMUSIC_ENGINE)
-    assert engine == ACEMUSIC_ENGINE and script.parent.name == "acemusic"
-    assert python.parent.parent.name == "music-acemusic-rocm"
-
-
-def test_acemusic_takes_over_only_when_acestep_is_absent(env, monkeypatch):
-    monkeypatch.setenv("SONICFORGE_ENABLE_FAKE", "0")
-    monkeypatch.delenv("SONICFORGE_MUSIC_COMMAND", raising=False)
-    settings = load_settings()
-    _fake_runtime(settings, "music-acemusic-rocm")
-    assert route(settings, "music.generate", "auto")[0] == ACEMUSIC_ENGINE
+    for engine in (None, ACEMUSIC_ENGINE, "music.ace-step-1.5", "anything"):
+        chosen, python, script = route(settings, "music.generate", "auto", engine)
+        assert chosen == ACEMUSIC_ENGINE and script.parent.name == "acemusic", engine
+        assert python.parent.parent.name == "music-acemusic-rocm"
     # 効果音・読み上げは影響を受けない。
     with pytest.raises(WorkerError):
         route(settings, "audio.sfx.generate", "auto")
 
 
+def test_acestep_is_gone_from_the_tree():
+    """機能ごと消した。実行環境の定義・担い手・試験の名前が残っていない。"""
+    assert not (ROOT / "worker_packs/acestep").exists()
+    assert not (ROOT / "runtimes/music-rocm").exists()
+    for relative in ("backend/sonicforge/workers.py", "backend/sonicforge/jobs.py", "backend/sonicforge/setup.py"):
+        text = _read(relative).lower()
+        assert "acestep.handler" not in text and "worker_packs/acestep" not in text, relative
+        assert "optimum.quanto" not in text and "_small_budget_warm" not in text, relative
+
+
+def test_legacy_engine_names_are_moved_to_acemusic_not_rejected():
+    """保存済みの依頼・古い呼び出し側に ACE-Step の指定が残っていても落とさない。"""
+    for engine in ("music.ace-step-1.5", "ace-step", "music.ace-step"):
+        request = TaskRequest(task="music.generate", input={"prompt": "x"},
+                              routing={"engine": engine, "model": "acestep-v15-turbo"})
+        assert request.routing.engine == ACEMUSIC_ENGINE and request.routing.model is None
+    # 効果音の engine は触らない。
+    sfx = TaskRequest(task="audio.sfx.generate", input={"prompt": "x"}, routing={"engine": "audio.moss-sfx"})
+    assert sfx.routing.engine == "audio.moss-sfx"
+
+
 def test_music_input_contract_is_unchanged_for_the_new_engine():
     """歌入りは歌詞が要る（既存の検査）。ACE Music でも同じで、1〜600 秒を受ける。"""
-    base = {"task": "music.generate", "routing": {"engine": ACEMUSIC_ENGINE}}
+    base = {"task": "music.generate"}
     TaskRequest(**base, input={"prompt": "x", "duration_sec": 600})
     with pytest.raises(ValidationError, match="duration_out_of_range"):
         TaskRequest(**base, input={"prompt": "x", "duration_sec": 601})
@@ -199,36 +213,84 @@ def test_music_input_contract_is_unchanged_for_the_new_engine():
     assert request.input["vocal_language"] == "ja"
 
 
-def test_catalog_offers_acemusic_with_its_attribution(env):
+def test_catalog_names_acemusic_as_the_only_music_engine_with_its_attribution(env):
     from sonicforge.models_catalog import model_document
 
     settings = load_settings()
     ensure_directories(settings)
     with make_session_factory(settings)() as session:
-        session.add(SetupComponent(id="music-acemusic", state="available", detail={}))
+        session.add(SetupComponent(id="music", state="available", detail={"runtime_id": "music-acemusic-rocm"}))
         session.commit()
         document = model_document(session, settings=settings)
     music = {item["task"]: item for item in document["tasks"]}["music.generate"]
-    engines = {item["id"]: item for item in music["engines"]}
-    assert music["engine"] == "music.ace-step-1.5"  # 既定は ACE-Step のまま
-    assert engines[ACEMUSIC_ENGINE]["installed"] is True
-    assert engines["music.ace-step-1.5"]["installed"] is False
-    attribution = engines[ACEMUSIC_ENGINE]["attribution"]
+    assert music["engine"] == ACEMUSIC_ENGINE and music["installed"] is True
+    assert "engines" not in music  # 選択肢が 1 つなので選ぶ欄を出さない
+    assert [m["id"] for m in music["models"]] == ["ACE-Music/ACE-Music-V1-Flash"]
+    attribution = music["attribution"]
     assert attribution["text"] == "ACE Music" and attribution["url"] == "https://acemusic.ai"
     assert attribution["model_url"] == "https://huggingface.co/ACE-Music/ACE-Music-V1-Flash"
 
 
-def test_capability_is_available_with_only_acemusic(env):
+def test_capability_follows_the_music_component(env):
     from sonicforge.capabilities import capability_document
 
     settings = load_settings()
     ensure_directories(settings)
     with make_session_factory(settings)() as session:
-        session.add(SetupComponent(id="music-acemusic", state="available", detail={}))
+        session.add(SetupComponent(id="music", state="available", detail={"runtime_id": "music-acemusic-rocm"}))
         session.commit()
         document = capability_document(session)
-    music = next(item for item in document["capabilities"] if item["id"] == "music.generate")
-    assert music["state"] == "available"
+    assert next(i for i in document["capabilities"] if i["id"] == "music.generate")["state"] == "available"
+
+
+def test_a_music_row_left_by_acestep_is_read_as_not_installed(env):
+    """0.12.x までに ACE-Step を入れた機械の「music = available」は、実行環境が music-rocm のまま。
+    そのまま available と数えると、画面は「作れる」と言ってジョブが落ちる。missing（入れ直し）に読み替える。"""
+    from sonicforge.capabilities import capability_document
+
+    settings = load_settings()
+    ensure_directories(settings)
+    with make_session_factory(settings)() as session:
+        session.add(SetupComponent(id="music", state="available", detail={"runtime_id": "music-rocm", "installed": True}))
+        session.commit()
+        document = capability_document(session)
+        assert next(i for i in document["capabilities"] if i["id"] == "music.generate")["state"] == "setup_required"
+        status = {c["id"]: c for c in setup_mod.status(session)["components"]}
+    assert status["music"]["state"] == "missing"
+
+
+def test_purge_removes_only_the_acestep_files_and_runs_after_acemusic_is_installed(env, monkeypatch):
+    monkeypatch.setattr(setup_mod, "detect_backend", lambda: "rocm")
+    settings = load_settings()
+    ensure_directories(settings)
+    old = [
+        settings.runtime_dir / "music-rocm/bin/python",
+        settings.runtime_dir / ".music-rocm.previous/x",
+        settings.models_dir / "ace-step/acestep-v15-turbo/w.bin",
+        settings.cache_dir / "ace-step/note",
+    ]
+    keep = [settings.models_dir / "gpt-sovits/keep", settings.runtime_dir / "speech-rocm/bin/python"]
+    for path in [*old, *keep]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * 10)
+    dry = setup_mod.purge_legacy_music(settings, dry_run=True)
+    assert len(dry) == 4 and all(Path(item["path"]).exists() for item in dry)
+    assert sum(item["bytes"] for item in dry) == 40
+    # 新しい音楽の入れ方が失敗したときは、古いものを消さない。
+    async def boom(_settings, _spec):
+        raise setup_mod.SetupError("boom")
+
+    monkeypatch.setattr(setup_mod, "_build_runtime", boom)
+    with make_session_factory(settings)() as session, pytest.raises(setup_mod.SetupError):
+        asyncio.run(setup_mod.apply(settings, session, "music", accepted_terms=[setup_mod.ACEMUSIC_LICENSE_ID]))
+    assert all(path.exists() for path in old)
+    # 入れ終わったら消す。
+    monkeypatch.undo()
+    monkeypatch.setattr(setup_mod, "detect_backend", lambda: "rocm")
+    with make_session_factory(settings)() as session:
+        asyncio.run(setup_mod.apply(settings, session, "music", accepted_terms=[setup_mod.ACEMUSIC_LICENSE_ID]))
+    assert not any(path.exists() for path in old)
+    assert all(path.exists() for path in keep)
 
 
 # ---------------------------------------------------------------- GPU の貸し借り
@@ -241,32 +303,15 @@ def test_resource_estimate_borrows_the_startup_peak_exclusively(env):
     settings = load_settings()
     ensure_directories(settings)
     manager = JobManager(settings, make_session_factory(settings), EventBus())
-    chosen = manager._resource_estimate({"task": "music.generate", "routing": {"engine": ACEMUSIC_ENGINE}}, "j")
+    chosen = manager._resource_estimate({"task": "music.generate", "routing": {}}, "j")
     # 実測 2026-12-12: 起動中 27.8 GiB・生成中 16.4 GiB。起動の山を借りる。
     assert ACEMUSIC_PEAK_BYTES == 28 * 1024**3
     assert chosen["vram"]["execution_peak_bytes"] == ACEMUSIC_PEAK_BYTES
     assert chosen["compute_mode"] == "exclusive-preferred"
     assert chosen["residency_key"] == "sonicforge:acemusic"
     assert "minimum_bytes" not in chosen["vram"]  # 小さい枠へ落とす道は無い
-    default = manager._resource_estimate({"task": "music.generate", "routing": {}}, "j")
-    assert default["vram"]["execution_peak_bytes"] == 20 * 1024**3  # ACE-Step は従来どおり
-    assert default["vram"]["minimum_bytes"] == 8 * 1024**3
-
-
-def test_resource_estimate_follows_the_fallback_route(env, monkeypatch):
-    """ACE-Step が無く ACE Music だけの機械では、engine を選ばなくても ACE Music の山を借りる。"""
-    from sonicforge.events import EventBus
-    from sonicforge.jobs import ACEMUSIC_PEAK_BYTES, JobManager
-
-    monkeypatch.setenv("SONICFORGE_ENABLE_FAKE", "0")
-    monkeypatch.delenv("SONICFORGE_MUSIC_COMMAND", raising=False)
-    settings = load_settings()
-    ensure_directories(settings)
-    _fake_runtime(settings, "music-acemusic-rocm")
-    manager = JobManager(settings, make_session_factory(settings), EventBus())
-    estimate = manager._resource_estimate({"task": "music.generate", "routing": {}}, "j")
-    assert estimate["vram"]["execution_peak_bytes"] == ACEMUSIC_PEAK_BYTES
-
+    legacy = manager._resource_estimate({"task": "music.generate", "routing": {"engine": "music.ace-step-1.5"}}, "j")
+    assert legacy["vram"]["execution_peak_bytes"] == ACEMUSIC_PEAK_BYTES  # 古い指定でも ACE-Step の 20 GiB ではない
 
 def test_acemusic_is_held_warm_reported_and_released_on_request():
     """温まった service は VRAM を握る。ホストの「退いてくれ」で降ろせ、残量の申告に載る。"""
@@ -609,7 +654,7 @@ def test_worker_stops_the_service_on_sigterm(fake_service, tmp_path):
 def test_worker_reports_a_missing_runtime_instead_of_hanging(fake_service, tmp_path):
     proc = fake_service.start({"SONICFORGE_ACEMUSIC_BIN": str(tmp_path / "nope")})
     _events, final = _ask(proc, {"task": "music.generate", "input": {"prompt": "x", "duration_sec": 30}}, tmp_path / "w")
-    assert final["type"] == "error" and "setup: music-acemusic" in final["message"]
+    assert final["type"] == "error" and "setup: music" in final["message"]
     proc.stdin.close()
     proc.wait(timeout=30)
 
@@ -629,23 +674,22 @@ def test_the_music_screen_links_acemusic_when_it_is_chosen():
     built = _read("frontend/app.js")
     assert 'ACEMUSIC_SITE = "https://acemusic.ai"' in constants
     assert 'ACEMUSIC_MODEL_URL = "https://huggingface.co/ACE-Music/ACE-Music-V1-Flash"' in constants
-    assert 'ACEMUSIC_ENGINE = "music.acemusic-v1-flash"' in constants
     assert '<a href={ACEMUSIC_SITE}' in forms and ">ACE Music</a>" in forms
-    # 選んだときに出る。ホバーだけにしない（title 属性・CSS の hover に頼らない）。
-    assert "{aceMusic && <AceMusicCredit />}" in forms
+    # 音楽の画面に常に出る（唯一の engine）。ホバーだけにしない（title 属性・CSS の hover に頼らない）。
+    assert "<AceMusicCredit />" in forms
     assert "hover" not in forms.split("export function AceMusicCredit")[1].split("export function MusicForm")[0]
-    # 既定では engine を送らない。選んだときだけ ACE Music。
-    assert "aceMusic ? ACEMUSIC_ENGINE : null" in forms
-    assert 'useGated("music.generate", aceMusic ? ACEMUSIC_COMPONENT : undefined)' in forms
+    # engine を選ぶ欄は無い（選択肢が 1 つ）。ACE-Step への言及も残さない。
+    assert "music.engine" not in forms and "ACE_STEP_ENGINE" not in forms and "ACEMUSIC_ENGINE" not in forms
+    assert "ACE-Step" not in constants + forms + messages
     # 設定画面（credits の役）にも常に出る。
     assert "credit.settings" in _read("frontend/src/views.tsx")
     # 日英の文言が両方にある。
     for key in ("credit.acemusic.lead", "credit.acemusic.tail", "credit.acemusic.model", "credit.settings",
-                "engine.aceMusic", "music.engine", "component.music-acemusic", "setup.termsAceMusic",
+                "setup.termsAceMusic", "component.music",
                 "model.ACE-Music/ACE-Music-V1-Flash"):
         assert messages.count(f'"{key}"') == 2, key
     # 組み立て済みの画面に入っている（app.js をビルドし忘れていない）。
-    assert "https://acemusic.ai" in built and "music.acemusic-v1-flash" in built
+    assert "https://acemusic.ai" in built and "ACE-Step" not in built
 
 
 def test_help_and_version_name_acemusic_and_its_address(capsys):
@@ -671,7 +715,7 @@ def test_documents_carry_the_attribution_and_the_terms():
     for needle in ("Community License", "huggingface.co/ACE-Music/ACE-Music-V1-Flash", "学習"):
         assert needle in doc, needle
     schema = _read("schemas/generate-request.json")
-    assert "music.acemusic-v1-flash" in schema and "acemusic.ai" in schema
+    assert "ACE Music v1 Flash" in schema and "acemusic.ai" in schema and "ace-step-1.5\"" not in schema.replace("music.ace-step-1.5 は", "")
 
 
 def test_version_is_0_13_0():

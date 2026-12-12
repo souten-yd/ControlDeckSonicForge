@@ -1323,3 +1323,11 @@ LLM が 22.8 GiB を掴んで処理中のまま、MCP から 30 秒の曲を続�
 - 足したもの: `backend/sonicforge/voice_cast.py`（判定の部品）、`POST /addon/v1/workflow/voice/cast`（`sonic.voice.cast`。design / preset / cast / synth）、`tools/voicecast/`（describe・design・score・preset・synth・review・apply）、`docs/voicecast.md`、`skills/voicecast/SKILL.md`。
 - 実行したこと: `tests/test_voice_cast.py`（判定の部品・ワークフロー・道具の通し・再開・STOP・手元でない URL の拒否）。fake の worker と speech-check の差し替え。
 - NOT TESTED: 本物の Irodori・ASR・GPU での候補の生成と採点（F0 の閾値・長さの範囲が他の人物で合うか）。ControlDeck 経由（鍵つき・Host の workflow executor からの呼び出し・同期応答が Host の時間切れに当たらないか）。実際の VLM の返事の質。見直しページの実ブラウザでの表示。
+
+
+## v0.13.0 ACE Music v1 Flash が音楽の唯一の engine（2026-12-12）
+
+- 利用者の決定で、音楽の生成を ACE Music v1 Flash だけにし、ACE-Step を機能ごと削除した（`docs/21-ace-music.md`、CHANGELOG 0.13.0）。
+- IMPLEMENTED: 実行環境 `music-acemusic-rocm`（uv・Python 3.14・vLLM ROCm 版・commit と実行ファイルの SHA-256 固定・重み）、担い手 `worker_packs/acemusic`（要るときだけ起動・遊休/EOF/SIGTERM で停止・WAV に AI 生成の印）、GPU の申告（起動の山 28 GiB・占有・常駐の申告・退いてくれ）、ACE-Step の読み替え・古い状態の読み替え・片付け、出所のリンク（音楽の画面・設定・`--help`/`--version`・README・docs）。
+- EXECUTED（2026-12-12、隔離した data/cache、`SONICFORGE_ACEMUSIC_SEED_DIR` で取得済みの uv キャッシュ・重みを使い回し）: 実行環境の組み立て一式（uv venv → vLLM → 上流のコード → 実行ファイル → smoke → 重みの照合）が完走し、`acemusic hardware --json` が R9700 を認識した。`tests/test_acemusic.py` 他の関連試験が合格（偽の service による起動・停止・引数の組み立て・遊休停止・SIGTERM を含む）。
+- NOT TESTED: SonicForge の担い手から本物の service で曲を作ること（歌入り 30 秒・楽器だけ 30 秒）。この時刻は本番の LLM（radiance、約 30.6 GB）が GPU を握っていて空きが 2.9 GB しか無く、起動の山 27.8 GiB を載せられなかった。本番のモデルは止めていない。隔離した確認（45 秒の曲 約 19 秒・生成中の VRAM 最大 16.4 GiB・起動 約 135 秒）は上流の `acemusic` 単体の実測。

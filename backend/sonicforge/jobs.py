@@ -53,9 +53,13 @@ IRODORI_PEAK_BYTES = 4 * 1024**3
 MOSS_SFX_PEAK_BYTES = 18 * 1024**3
 # ACE Music v1 Flash（vLLM bf16 + PyTorch の DiT・decoder）。2026-12-12 の実測（R9700）で、service の
 # 起動中（モデルを載せて温める約 135 秒）の山が 27.8 GiB、起動後の生成中は 16.4 GiB。
-# 起動の山を借りないと、起動の途中で他の仕事に取られて落ちる。小さい枠へ落とす道（offload）は
-# 無いので minimum_bytes は申告しない（全部借りるか、待つか）。
+# 起動の山を借りないと、起動の途中で他の仕事に取られて落ちる。小さい枠へ落とす道（offload）は無い。
+# minimum_bytes は山と同じ値で申告する（下限＝山なので、28 GiB が空くまでは貸されない）。申告しないと、
+# broker は「下限の無い exclusive-preferred」を device に誰か居るだけで通さない。LLM が退いたあとも
+# 常駐の小さな部品（埋め込み・reranker・約 1 GiB）が残るので、空きが 30 GiB あっても永遠に待った
+# （2026-12-12 本番の実測。ControlDeck 経由の音楽の依頼が 10 分以上「Waiting for GPU」のまま）。
 ACEMUSIC_PEAK_BYTES = 28 * 1024**3
+RESOURCE_WAIT_GRACE_SEC = 60.0      # Host の max_wait_sec に足す余裕（Host の期限切れを先に待つ）
 from .audio import inspect_wav
 from .config import Settings
 from . import voice_catalog
@@ -539,6 +543,7 @@ class JobManager:
                 "cold_load_peak_bytes": peak,
                 "headroom_bytes": 512 * 1024**2,
                 "confidence": "low",
+                **({"minimum_bytes": peak} if is_music else {}),
             },
             # 音楽だけ device を占有する。20 GiB を要るので、LLM が載ったままでは
             # そもそも同居できない。以前 exclusive を諦めて shared-safe にしていたのは、
@@ -614,7 +619,16 @@ class JobManager:
             raise WorkerError("ControlDeck did not return a resource request ID")
         execution.resource_request_id = request_id
         failures = 0
+        # Host が max_wait_sec で期限切れを返さないことがある（2026-12-12 本番: 10 分以上 queued のまま）。
+        # こちらでも上限を持ち、越えたら失敗にする（後片付けで申し出を取り消し、借りていた LLM が戻る）。
+        max_wait = float(self._resource_estimate(request, execution.host_job_id).get("max_wait_sec") or 300)
+        deadline = time.monotonic() + max_wait + RESOURCE_WAIT_GRACE_SEC
         while True:
+            if status.get("state") != "granted" and time.monotonic() > deadline:
+                raise ResourceWaitError(
+                    "resource_wait_expired",
+                    "The wait for a GPU lease timed out before it was granted",
+                )
             if status.get("state") == "granted":
                 lease_id = status.get("lease_id")
                 if not isinstance(lease_id, str):

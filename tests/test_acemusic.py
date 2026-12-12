@@ -309,7 +309,7 @@ def test_resource_estimate_borrows_the_startup_peak_exclusively(env):
     assert chosen["vram"]["execution_peak_bytes"] == ACEMUSIC_PEAK_BYTES
     assert chosen["compute_mode"] == "exclusive-preferred"
     assert chosen["residency_key"] == "sonicforge:acemusic"
-    assert "minimum_bytes" not in chosen["vram"]  # 小さい枠へ落とす道は無い
+    assert chosen["vram"]["minimum_bytes"] == ACEMUSIC_PEAK_BYTES  # 下限＝山（小さい枠へは落ちない。下限を言わないと常駐の小さな部品だけで永遠に待つ・2026-12-12 本番）
     legacy = manager._resource_estimate({"task": "music.generate", "routing": {"engine": "music.ace-step-1.5"}}, "j")
     assert legacy["vram"]["execution_peak_bytes"] == ACEMUSIC_PEAK_BYTES  # 古い指定でも ACE-Step の 20 GiB ではない
 

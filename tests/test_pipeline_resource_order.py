@@ -244,3 +244,61 @@ def test_only_speech_engines_are_kept_loaded():
     assert _WARM_ENGINES == {
         "tts.qwen3", "tts.gpt-sovits", "asr.whisper", "tts.irodori", "music.acemusic-v1-flash",
     }
+
+
+def test_music_declares_its_floor_so_small_residents_do_not_block_it(env):
+    """目的: 音楽（ACE Music）は下限＝山（28 GiB）を申告する。下限の無い exclusive-preferred は、device に誰か居るだけで broker に通されない。
+    根拠: 2026-12-12 本番。LLM が退いたあとも常駐の小さな部品（埋め込み・reranker・約 1 GiB）が残り、空き 30 GiB でも 10 分以上「Waiting for GPU」のままだった。"""
+    from sonicforge.config import load_settings
+    from sonicforge.db import make_session_factory
+    from sonicforge.events import EventBus
+    from sonicforge.jobs import ACEMUSIC_PEAK_BYTES, JobManager
+
+    settings = load_settings()
+    ensure_directories(settings)
+    manager = JobManager(settings, make_session_factory(settings), EventBus())
+    music = manager._resource_estimate({"task": "music.generate"}, "job_1")
+    assert music["compute_mode"] == "exclusive-preferred"
+    assert music["vram"]["minimum_bytes"] == music["vram"]["execution_peak_bytes"] == ACEMUSIC_PEAK_BYTES
+    tts = manager._resource_estimate({"task": "speech.tts.synthesize"}, "job_2")
+    assert "minimum_bytes" not in tts["vram"]
+
+
+def test_gpu_wait_gives_up_on_its_own_when_the_host_never_expires_it(env, monkeypatch):
+    """目的: Host が max_wait_sec で期限切れを返さなくても、こちらの上限で待ちを打ち切り、失敗にする（後片付けで申し出を取り消す）。
+    根拠: 2026-12-12 本番。Host が queued を返し続け、仕事が「実行中」のまま残って後ろの音楽の依頼を塞いだ。"""
+    import asyncio
+    import pytest
+    from sonicforge import jobs as jobs_mod
+    from sonicforge.config import load_settings
+    from sonicforge.db import make_session_factory
+    from sonicforge.events import EventBus
+    from sonicforge.host.client import HostIdentity
+
+    settings = load_settings()
+    ensure_directories(settings)
+    manager = jobs_mod.JobManager(settings, make_session_factory(settings), EventBus())
+
+    class Host:
+        asked = 0
+
+        async def request_resource(self, identity, payload):
+            return {"request_id": "req-1", "state": "queued"}
+
+        async def resource_status(self, identity, request_id):
+            Host.asked += 1
+            return {"request_id": request_id, "state": "queued"}
+
+    manager.host_client = Host()
+    monkeypatch.setattr(manager, "_gpu_required", lambda request: True)
+    monkeypatch.setattr(manager, "_resource_estimate", lambda request, job: {"max_wait_sec": 0})
+    monkeypatch.setattr(jobs_mod, "RESOURCE_WAIT_GRACE_SEC", 0.0)
+
+    async def no_set(job_id, **values):
+        return None
+
+    monkeypatch.setattr(manager, "_set", no_set)
+    execution = jobs_mod.HostedExecution(identity=HostIdentity(authorization="x", granted_capabilities=frozenset({"resources.acquire"})), host_job_id="j")
+    with pytest.raises(jobs_mod.ResourceWaitError):
+        asyncio.run(manager._acquire_resource("job:1", {"task": "music.generate"}, execution))
+    assert execution.resource_request_id == "req-1"      # 後片付けが取り消す相手が残っている

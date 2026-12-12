@@ -1,5 +1,9 @@
 # 変更履歴
 
+## 0.13.2 — 2026-12-12
+
+- **音楽（ACE Music）が本番で起動に失敗する不具合を直した。** SonicForge の service の unit が音声のために入れる PyTorch の割り当ての設定（`PYTORCH_*_ALLOC_CONF=expandable_segments:True`）が ACE Music の service に引き継がれ、vLLM（ROCm）の言語モデルが温めで壊れた出力を返していた（「The language model did not close the plan」）。ACE Music の service へは、この設定を渡さない。同じ環境・重みで、設定を外すと通ることを確かめた。
+
 ## 0.13.1 — 2026-12-12
 
 - **音楽（ACE Music）の依頼が「Waiting for GPU」のまま進まない不具合を直した。**

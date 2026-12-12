@@ -7,7 +7,7 @@ import {
 } from "@forge/kit";
 import { api, assetContentUrl, encodeId, host, prefs, type Asset, type DeliveryProfile, type SetupPlan } from "./api";
 import { BatchPanel } from "./batch";
-import { DELETE_MAX, DOWNLOAD_MAX, LIBRARY_FILTERS, PURPOSES, SETUP_COMPONENTS, SETUP_PROFILES, STABILITY_TERMS, type PurposeId } from "./constants";
+import { ACEMUSIC_SITE, ACEMUSIC_TERMS, DELETE_MAX, DOWNLOAD_MAX, LIBRARY_FILTERS, PURPOSES, SETUP_COMPONENTS, SETUP_PROFILES, STABILITY_TERMS, type PurposeId } from "./constants";
 import { MusicForm, SfxForm, SpeakForm, TranscribeForm } from "./forms";
 import { ChatPanel, MeetingPanel } from "./live";
 import { PipelinePanel } from "./pipeline";
@@ -250,6 +250,7 @@ export function SettingsView() {
   const jobs = app.use((state) => state.jobs);
   const expert = useExpert();
   const [terms, setTerms] = useState(false);
+  const [aceTerms, setAceTerms] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const persistent = prefs.persistent();
   useEffect(() => { void loadCredentials(); }, []);
@@ -259,6 +260,10 @@ export function SettingsView() {
     if (profile === "game-audio" || profile === "full-studio") {
       if (!terms && !componentState("game-audio").available) { setError({ code: "terms_required" }); return; }
       accepted.push(STABILITY_TERMS);
+    }
+    if (profile === "music-acemusic") {
+      if (!aceTerms && !componentState("music-acemusic").available) { setError({ code: "terms_required" }); return; }
+      accepted.push(ACEMUSIC_TERMS);
     }
     try {
       setError(null);
@@ -284,6 +289,7 @@ export function SettingsView() {
           {SETUP_COMPONENTS.filter((component) => expert || !component.expert).map((component) => {
             const state = componentState(component.id);
             const needsTerms = component.id === "game-audio" && state.known && !state.available;
+            const needsAceTerms = component.id === "music-acemusic" && state.known && !state.available;
             return (
               <ListItem key={component.id} align="start" title={<Row>{t(`component.${component.id}`)}<Badge tone={state.tone}>{state.label}</Badge></Row>} sub={t(`component.${component.id}.detail`)}
                 side={component.profile && state.known ? (
@@ -294,6 +300,12 @@ export function SettingsView() {
                       <Button size="sm" disabled={Boolean(setupJobs)} onClick={() => void apply(component.profile!, "update")}>{t("setup.update")}</Button>
                     </> : undefined
                 ) : undefined}>
+                {needsAceTerms && (
+                  <Stack gap={2} style={{ marginTop: 8 }}>
+                    <Checkbox checked={aceTerms} onChange={setAceTerms}>{t("setup.termsAceMusic")}</Checkbox>
+                    <p className="fk-hint"><a href={ACEMUSIC_SITE} target="_blank" rel="noreferrer noopener">ACE Music</a></p>
+                  </Stack>
+                )}
                 {needsTerms && (
                   <Stack gap={2} style={{ marginTop: 8 }}>
                     <HuggingFaceToken component={component.id} />
@@ -321,6 +333,10 @@ export function SettingsView() {
           <ListItem title={t("fk.expert")} sub={t("display.expertHint")} side={<ExpertSwitch compact />} stack={false} />
         </List>
         {!persistent && <Notice tone="warn">{t("fk.prefsNotSaved")}</Notice>}
+        <p className="fk-hint" data-credit="acemusic">
+          {t("credit.settings")}{" "}
+          <a href={ACEMUSIC_SITE} target="_blank" rel="noreferrer noopener">ACE Music</a>
+        </p>
       </Section>
 
       {expert && (

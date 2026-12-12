@@ -14,7 +14,12 @@ def _state(session: Session, component: str) -> str:
 def capability_document(session: Session, *, fake_enabled: bool = False) -> dict:
     speech = _state(session, "speech-essentials") == "available" or fake_enabled
     game = _state(session, "game-audio") == "available" or fake_enabled
-    music = _state(session, "music") == "available" or fake_enabled
+    # 音楽は ACE-Step（music）か ACE Music（music-acemusic）のどちらかが入っていれば作れる。
+    music = (
+        _state(session, "music") == "available"
+        or _state(session, "music-acemusic") == "available"
+        or fake_enabled
+    )
     def entry(cid: str, available: bool, features: dict, optional: bool = False) -> dict:
         return {
             "id": cid,

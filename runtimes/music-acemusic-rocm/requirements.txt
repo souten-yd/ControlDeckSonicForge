@@ -1,0 +1,8 @@
+# ACE Music v1 Flash（TimeDomain, Inc.）の runtime。pip ではなく uv が Python 3.14 の venv へ入れる
+# （backend/sonicforge/setup.py の _provision_acemusic）。ACE-Step の music-rocm とは混ぜない。
+#
+# 上流の docs/INSTALL.md（Linux with an AMD GPU）が検証した組み合わせ。vLLM の ROCm 版は ROCm の
+# PyTorch（torch 2.13.0+rocm10.0.0）を連れてくる。wheel だけで 10GB を超える。
+# この後に `uv sync --inexact --no-editable`（上流のコード e8494787cf43）が重ねて入る。
+--extra-index-url https://wheels.vllm.ai/rocm/f8b29fab414884206460fe63b983ca34fc6e3e9b/rocm100/
+vllm==0.34.0rc1.dev1108+gf8b29fab4.rocm100

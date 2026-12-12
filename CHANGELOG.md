@@ -1,5 +1,13 @@
 # 変更履歴
 
+## 0.13.0 — 2026-12-12
+
+- **音楽の生成に ACE Music v1 Flash を足した（選べる engine。既定は ACE-Step のまま）。** 歌入り・楽器だけの曲を最長 10 分まで、日本語の歌詞にも対応して作る。画面はエキスパートの「エンジン」、API / MCP は `routing.engine = "music.acemusic-v1-flash"`。準備は設定の「音楽（ACE Music）」か `./sf.sh setup apply music-acemusic --accept-term acemusic-v1-flash-community-license`（重みの Community License への同意が先）。設計と数字は `docs/21-ace-music.md`。
+- **出所の表示（ライセンス第 3 節）。** ACE Music を選んだ音楽の画面と設定画面に、"ACE Music"（https://acemusic.ai）のリンクとモデルの配布元（https://huggingface.co/ACE-Music/ACE-Music-V1-Flash）を出す。`--help` / `--version`・README・`docs/21`・MCP のスキーマ・`/models` の `attribution`・生成の結果にも入れた。生成した WAV には AI 生成の印（INFO/ICMT）を付ける。生成した音声で他のモデルを学習してはいけない。
+- 実行環境 `music-acemusic-rocm`: ACE-Step の `music-rocm` とは別の venv（uv・Python 3.14・vLLM の ROCm 版・上流のコードを commit で固定・Rust の実行ファイルを SHA-256 で固定・重み約 10GB）。`SONICFORGE_ACEMUSIC_SEED_DIR` で、取得済みのキャッシュ・重みを使い回せる。
+- 担い手 `worker_packs/acemusic`: service を要るときだけ起こし（起動 約 135 秒・山 27.8 GiB）、使わない時間が続く・降ろす頼み・SIGTERM のどれでも止めて GPU を返す。broker へは起動の山 28 GiB を占有で申告する。ACE-Step が入っていない機械では、engine を選ばなくても ACE Music で作る。
+- 音楽の機能（capability）は、ACE-Step か ACE Music のどちらかが入っていれば利用可能と数える。
+
 ## 0.12.0 — 2026-12-09
 
 - 声づくりの主な道を ControlDeck の Project Lab「声と立ち絵」へ移した（画面は ControlDeck 本体のもの。SonicForge の画面には入口を足していない）。

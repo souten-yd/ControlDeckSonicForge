@@ -9,6 +9,7 @@ It is deliberately isolated from ControlDeck core and from MediaForge runtime en
 - mixed Japanese/English speech and game-localization workflows
 - voice cloning, voice design and expressive dialogue rendering
 - Japanese speech with **Irodori-TTS** (optional `tts-irodori` pack): order the voice and delivery by a Japanese description, or read in the voice of a sample audio; the same `generate` / `voice/create` / MCP routes as the default engine (`docs/19-hq-audio-models.md` §5)
+- music with vocals or instrumental, up to 10 minutes: ACE-Step 1.5 by default, or **ACE Music v1 Flash** (optional `music-acemusic` pack, chosen with `routing.engine = "music.acemusic-v1-flash"` or the Expert engine picker; `docs/21-ace-music.md`). Music generation can use [ACE Music](https://acemusic.ai) — ACE Music v1 Flash ([model](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash)) is licensed under the ACE Music v1 Flash Community License; its output may not be used to train other models
 - game-oriented SFX, ambience, UI sound and voice-pack generation
 - local music generation, remix, extension and loop workflows
 - Localization Studio for bilingual dialogue batches and project export
@@ -62,6 +63,7 @@ Read in this order:
 14. [Release distribution and publisher signing](docs/13-release-distribution-and-signing.md)
 15. [Bilingual UX and critical design review](docs/14-bilingual-ux-and-critical-review.md)
 16. [Music and SFX researched implementation plan](docs/15-music-and-sfx-generation-plan.md)
+    - ACE Music v1 Flash (selectable music engine, attribution to [ACE Music](https://acemusic.ai)): [docs/21-ace-music.md](docs/21-ace-music.md)
 17. [Typed media pipeline, agent and delivery architecture](docs/16-pipeline-agent-and-delivery-architecture.md)
 18. [M5 edge agent and voice-chat architecture](docs/17-m5-edge-agent-and-voice-chat.md)
 19. [ControlDeck Generic AI/Media Gateway integration](docs/18-controldeck-generic-ai-media-gateway.md)

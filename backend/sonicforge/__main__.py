@@ -7,11 +7,19 @@ import uvicorn
 
 from .config import Settings, ensure_directories, load_settings
 from .db import make_session_factory
+from . import __version__
 from . import setup as setup_service
 
 
 SETUP_PROFILES = tuple(setup_service.PROFILE_COMPONENTS)
-SETUP_COMPONENTS = ("speech-essentials", "gpt-sovits", "game-audio", "music")
+SETUP_COMPONENTS = ("speech-essentials", "gpt-sovits", "game-audio", "music", "music-acemusic")
+ACCEPTABLE_TERMS = (setup_service.STABILITY_TERMS, setup_service.ACEMUSIC_LICENSE_ID)
+
+# ACE Music v1 Flash の出所（Community License 第 3 節: CLI は help か version に名前とアドレスを出す）。
+ATTRIBUTION = (
+    f"Music generation can use ACE Music ({setup_service.ACEMUSIC_SITE}): ACE Music v1 Flash, "
+    f"{setup_service.ACEMUSIC_MODEL_URL} (ACE Music v1 Flash Community License)."
+)
 
 
 def _apply_arguments(parser: argparse.ArgumentParser, *, positional: bool) -> None:
@@ -30,7 +38,7 @@ def _apply_arguments(parser: argparse.ArgumentParser, *, positional: bool) -> No
     parser.add_argument(
         "--accept-term",
         action="append",
-        choices=(setup_service.STABILITY_TERMS,),
+        choices=ACCEPTABLE_TERMS,
         default=[],
     )
 
@@ -75,7 +83,8 @@ def doctor() -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog="sonic-forge")
+    parser = argparse.ArgumentParser(prog="sonic-forge", epilog=ATTRIBUTION)
+    parser.add_argument("--version", action="version", version=f"sonic-forge {__version__}\n{ATTRIBUTION}")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("serve")
     sub.add_parser("doctor")
@@ -93,7 +102,7 @@ def main() -> int:
     setup_repair.add_argument(
         "--accept-term",
         action="append",
-        choices=(setup_service.STABILITY_TERMS,),
+        choices=ACCEPTABLE_TERMS,
         default=[],
     )
     provision = sub.add_parser("provision")

@@ -22,7 +22,12 @@ from sqlalchemy.orm import Session
 from . import tts_models
 from .capabilities import _state
 from .config import Settings
+from .workers import ACEMUSIC_ENGINE
 from .setup import (
+    ACEMUSIC_LICENSE_ID,
+    ACEMUSIC_MODEL,
+    ACEMUSIC_MODEL_URL,
+    ACEMUSIC_SITE,
     ACESTEP_DIT,
     KOTOBA_WHISPER,
     QWEN_CUSTOM_VOICE,
@@ -56,10 +61,25 @@ TASK_ENGINE: dict[str, str] = {
 
 # 選んだときだけ使う engine。task ごとに、その engine・入る部品・モデルを持つ。
 # 既定の engine（TASK_ENGINE）は変えない。
+ACEMUSIC_ENGINE_ID = ACEMUSIC_ENGINE
+
+# 出所の表示（ライセンスの第 3 節）。ACE Music を使う画面・結果に出す。画面はこれを読む。
+ENGINE_ATTRIBUTION: dict[str, dict[str, str]] = {
+    ACEMUSIC_ENGINE_ID: {
+        "text": "ACE Music",
+        "url": ACEMUSIC_SITE,
+        "model": ACEMUSIC_MODEL,
+        "model_url": ACEMUSIC_MODEL_URL,
+        "license": "ACE Music v1 Flash Community License",
+        "license_id": ACEMUSIC_LICENSE_ID,
+    },
+}
+
 OPTIONAL_ENGINES: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
     "speech.tts.synthesize": (("tts.irodori", "tts-irodori", (IRODORI_TTS,)),),
     "audio.sfx.generate": (("audio.moss-sfx", "sfx-moss", (MOSS_SFX,)),),
     "audio.ambience.generate": (("audio.moss-sfx", "sfx-moss", (MOSS_SFX,)),),
+    "music.generate": ((ACEMUSIC_ENGINE_ID, "music-acemusic", (ACEMUSIC_MODEL,)),),
 }
 
 
@@ -82,12 +102,15 @@ def model_document(
         optional = []
         for engine_id, optional_component, optional_models in OPTIONAL_ENGINES.get(task, ()):
             optional_ready = fake_enabled or _state(session, optional_component) == "available"
-            optional.append({
+            item = {
                 "id": engine_id,
                 "component": optional_component,
                 "installed": optional_ready,
                 "models": [{"id": model_id, "installed": optional_ready} for model_id in optional_models],
-            })
+            }
+            if engine_id in ENGINE_ATTRIBUTION:
+                item["attribution"] = ENGINE_ATTRIBUTION[engine_id]
+            optional.append(item)
         if optional and task != "speech.tts.synthesize":
             entry["engines"] = [
                 {"id": TASK_ENGINE[task], "installed": ready, "models": entry["models"]},

@@ -233,7 +233,14 @@ def test_speech_workers_read_one_line_at_a_time():
 
 
 def test_only_speech_engines_are_kept_loaded():
-    """音楽と効果音は 1 回が数分かかる上に大きい。抱えたままにする利点が無い。"""
+    """音楽と効果音は 1 回が数分かかる上に大きい。抱えたままにする利点が無い。
+
+    例外は ACE Music v1 Flash 1 つだけ（2026-12-12）。service の起動が約 135 秒（山 27.8 GiB）で、
+    曲そのもの（45 秒の曲で約 19 秒）より圧倒的に重い。遊休・「退いてくれ」で降ろす
+    （tests/test_acemusic.py）。
+    """
     from sonicforge.workers import _WARM_ENGINES
 
-    assert _WARM_ENGINES == {"tts.qwen3", "tts.gpt-sovits", "asr.whisper", "tts.irodori"}
+    assert _WARM_ENGINES == {
+        "tts.qwen3", "tts.gpt-sovits", "asr.whisper", "tts.irodori", "music.acemusic-v1-flash",
+    }

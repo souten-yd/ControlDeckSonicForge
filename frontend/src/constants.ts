@@ -92,6 +92,14 @@ export const IRODORI_ENGINE = "tts.irodori";
 export const STABLE_AUDIO_SFX_ENGINE = "audio.stable-audio-3";
 export const MOSS_SFX_ENGINE = "audio.moss-sfx";
 export const MOSS_SFX_COMPONENT = "sfx-moss";
+/* 音楽の engine。既定は ACE-Step のまま。ACE Music v1 Flash は選んだときだけ使う。 */
+export const ACE_STEP_ENGINE = "music.ace-step-1.5";
+export const ACEMUSIC_ENGINE = "music.acemusic-v1-flash";
+export const ACEMUSIC_COMPONENT = "music-acemusic";
+/* ACE Music v1 Flash の出所（ライセンス第 3 節）。使う画面に "ACE Music" をこの URL へのリンクで出す。 */
+export const ACEMUSIC_SITE = "https://acemusic.ai";
+export const ACEMUSIC_MODEL_URL = "https://huggingface.co/ACE-Music/ACE-Music-V1-Flash";
+export const ACEMUSIC_TERMS = "acemusic-v1-flash-community-license";
 export const IRODORI_COMPONENT = "tts-irodori";
 export const GPT_SOVITS_BASE_MODEL = "lj1995/GPT-SoVITS";
 
@@ -101,11 +109,12 @@ export const SETUP_COMPONENTS: { id: string; profile: string | null; expert?: bo
   { id: "music", profile: "music" },
   { id: "speech-check", profile: "speech-check" },
   { id: "gpt-sovits", profile: "gpt-sovits", expert: true },
+  { id: "music-acemusic", profile: "music-acemusic", expert: true },
   { id: "sfx-moss", profile: "sfx-moss", expert: true },
   { id: "tts-irodori", profile: "tts-irodori", expert: true },
   { id: "core", profile: null, expert: true },
 ];
-export const SETUP_PROFILES = ["speech-essentials", "gpt-sovits", "sfx-moss", "tts-irodori", "speech-check", "hq-audio", "game-audio", "music", "full-studio", "cpu-essentials"];
+export const SETUP_PROFILES = ["speech-essentials", "gpt-sovits", "sfx-moss", "tts-irodori", "speech-check", "hq-audio", "game-audio", "music", "music-acemusic", "full-studio", "cpu-essentials"];
 export const STABILITY_TERMS = "stability-ai-community-license";
 
 export const PIPELINE_PRESETS = [

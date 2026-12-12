@@ -286,6 +286,7 @@ class SetupApplyRequest(BaseModel):
         "gpt-sovits",
         "game-audio",
         "music",
+        "music-acemusic",
         "full-studio",
         "cpu-essentials",
         "custom",
@@ -297,9 +298,9 @@ class SetupApplyRequest(BaseModel):
         "hq-audio",
     ] = "speech-essentials"
     components: list[
-        Literal["speech-essentials", "gpt-sovits", "game-audio", "music",
+        Literal["speech-essentials", "gpt-sovits", "game-audio", "music", "music-acemusic",
                 "speech-check", "sfx-moss", "tts-irodori"]
-    ] = Field(default_factory=list, max_length=7)
+    ] = Field(default_factory=list, max_length=8)
     accepted_terms: list[str] = Field(default_factory=list, max_length=16)
 
 

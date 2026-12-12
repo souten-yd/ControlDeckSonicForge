@@ -23,6 +23,9 @@ PROFILE_COMPONENTS = {
     "gpt-sovits": ["gpt-sovits"],
     "game-audio": ["game-audio"],
     "music": ["music"],
+    # ACE Music v1 Flash（歌入り・楽器だけの曲）。ACE-Step の music とは別の部品・別の runtime で、
+    # 選んだときだけ使う（既定の ACE-Step は変えない）。
+    "music-acemusic": ["music-acemusic"],
     "full-studio": ["speech-essentials", "gpt-sovits", "game-audio", "music", "speech-check"],
     # 読み上げの後の検査（日本語 ASR とかなの照合）。CPU だけで動く。
     "speech-check": ["speech-check"],
@@ -46,6 +49,26 @@ STABLE_AUDIO_SMALL_SFX = "stabilityai/stable-audio-3-small-sfx"
 ACESTEP_DIT = "acestep-v15-turbo"
 ACESTEP_LM = "acestep-5Hz-lm-0.6B"
 MOSS_SFX = "OpenMOSS-Team/MOSS-SoundEffect-v2.0"
+# ACE Music v1 Flash（TimeDomain, Inc.）。重みは Community License（docs/21）。コードは Apache-2.0。
+# 出所のリンクを使う画面・help・文書に出す決まり（ライセンスの第 3 節）。
+ACEMUSIC_MODEL = "ACE-Music/ACE-Music-V1-Flash"
+ACEMUSIC_LICENSE_ID = "acemusic-v1-flash-community-license"
+ACEMUSIC_SITE = "https://acemusic.ai"
+ACEMUSIC_MODEL_URL = f"https://huggingface.co/{ACEMUSIC_MODEL}"
+ACEMUSIC_RUNTIME_ID = "music-acemusic-rocm"
+# 上流のコードと実行ファイルは版を固定する。Python 側は commit、Rust の実行ファイルは release の
+# tar.gz の SHA-256（違えば使わない）。重みは `acemusic download` が hub の一覧の長さと SHA-256 で検証する。
+ACEMUSIC_REPO_URL = "https://github.com/ACE-Music/ACE-Music-V1-Flash.git"
+ACEMUSIC_COMMIT = "e8494787cf434d1a5cbfb704327c0c57fcc10f39"
+ACEMUSIC_BINARY_URL = (
+    "https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/download/v0.1.0/acemusic-linux-x86_64.tar.gz"
+)
+ACEMUSIC_BINARY_SHA256 = "659076e33e4ad7165b4901320e794340a2f17c755e39a615d8f9533a46db069f"
+ACEMUSIC_PYTHON_VERSION = "3.14"
+ACEMUSIC_UV = "uv==0.13.15"
+# この PC で隔離して確かめたときの置き場（venv の元になる uv のキャッシュ・重み・コードの写し・実行ファイル）。
+# 環境変数 SONICFORGE_ACEMUSIC_SEED_DIR で指す。あれば取り直さずに使い回し、無ければ手順どおり取る。
+ACEMUSIC_SEED_ENV = "SONICFORGE_ACEMUSIC_SEED_DIR"
 # 既定は VoiceDesign（文・見本の声・注文文の 3 本立て）。同じ 9 行・同じ条件で v4.1-Small と
 # 比べ、caption のみ・caption＋見本のどちらも文字誤り率が低く（docs/19 の 2.2）、VRAM も小さい。
 IRODORI_TTS = "Aratako/Irodori-TTS-600M-v3-VoiceDesign"
@@ -188,6 +211,9 @@ class RuntimeSpec:
     engine_models: tuple[str, ...] = ()
     required_terms: tuple[str, ...] = ()
     model_preparer: Path | None = None
+    # pip + venv の既定の組み立てでは作れない runtime の組み立て方（"acemusic" = uv・Python 3.14・
+    # vLLM の ROCm 版・Rust の実行ファイル・重み）。
+    installer: str | None = None
 
 
 def _relocate_virtualenv(runtime: Path, target: Path) -> int:
@@ -349,6 +375,22 @@ def runtime_specs(
             )
         )
 
+    if "music-acemusic" in components:
+        specs.append(
+            RuntimeSpec(
+                "music-acemusic",
+                ACEMUSIC_RUNTIME_ID,
+                settings.repo_root / "runtimes" / ACEMUSIC_RUNTIME_ID / "requirements.txt",
+                # venv 約 20GB（torch・vLLM の ROCm 版）+ 重み 約 10GB + uv のキャッシュ（別の
+                # ファイルシステムなら複製になる）の余裕。
+                50_000_000_000,
+                smoke_imports=("torch", "vllm", "acemusic"),
+                # 重みは Community License。同意なしに取らない（Stable Audio と同じ仕組み）。
+                required_terms=(ACEMUSIC_LICENSE_ID,),
+                installer="acemusic",
+            )
+        )
+
     if "speech-check" in components:
         specs.append(
             RuntimeSpec(
@@ -393,9 +435,9 @@ def runtime_specs(
 
 
 # GPU でだけ確かめた部品。CPU でも import はできるが、速さも出来も測っていない。
-GPU_ONLY_COMPONENTS = frozenset({"sfx-moss", "tts-irodori"})
+GPU_ONLY_COMPONENTS = frozenset({"sfx-moss", "tts-irodori", "music-acemusic"})
 STATUS_COMPONENTS = (
-    "core", "speech-essentials", "gpt-sovits", "game-audio", "music", "sfx-moss", "tts-irodori",
+    "core", "speech-essentials", "gpt-sovits", "game-audio", "music", "music-acemusic", "sfx-moss", "tts-irodori",
     "speech-check",
 )
 
@@ -413,6 +455,8 @@ def _blockers(specs: list[RuntimeSpec]) -> list[str]:
             result.append("GPT-SoVITS currently requires the Linux ROCm route")
         if spec.component in GPU_ONLY_COMPONENTS and detect_backend() != "rocm":
             result.append(f"{spec.component} currently requires the Linux ROCm route")
+        if spec.component == "music-acemusic" and shutil.which("git") is None:
+            result.append("ACE Music runtime requires git")
         if spec.component == "sfx-moss" and sys.version_info[:2] < (3, 12):
             result.append("MOSS-SoundEffect runtime requires Python 3.12 or newer")
         if spec.component == "music" and not (3, 11) <= sys.version_info[:2] < (3, 13):
@@ -480,6 +524,15 @@ def plan(
         "warnings": (
             ["Music on ROCm is experimental until target-hardware evidence is recorded."]
             if any(s.component == "music" for s in specs)
+            else []
+        )
+        + (
+            [
+                "ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community License "
+                f"({ACEMUSIC_MODEL_URL}); the screens that use it link to {ACEMUSIC_SITE}. "
+                "Its output may not be used to train other models."
+            ]
+            if any(s.component == "music-acemusic" for s in specs)
             else []
         ),
         "blockers": _blockers(specs),
@@ -558,7 +611,14 @@ def _fingerprint(spec: RuntimeSpec) -> str:
     if spec.model_preparer:
         h.update(b"\0preparer\0")
         h.update(spec.model_preparer.read_bytes())
-    h.update(sys.version.encode())
+    if spec.installer == "acemusic":
+        # この runtime は uv が取る Python 3.14 で、核の Python には依らない。核の Python が変わるたびに
+        # 20GB を作り直さない。作り方を決める固定値は入れる。
+        for item in (ACEMUSIC_COMMIT, ACEMUSIC_BINARY_SHA256, ACEMUSIC_PYTHON_VERSION, ACEMUSIC_MODEL):
+            h.update(b"\0acemusic\0")
+            h.update(item.encode())
+    else:
+        h.update(sys.version.encode())
     h.update(detect_backend().encode())
     return h.hexdigest()
 
@@ -739,6 +799,217 @@ def _reusable_runtime(settings: Settings, spec: RuntimeSpec) -> dict | None:
     return value if isinstance(value, dict) and value.get("fingerprint") == _fingerprint(spec) else None
 
 
+async def _provision_pip_runtime(
+    settings: Settings, spec: RuntimeSpec, staging: Path, env: dict[str, str]
+) -> list[dict]:
+    """既定の組み立て: venv + pip。smoke の後に重みを取り、取った重みの記録を返す。"""
+    await _run_process([_runtime_bootstrap_python(), "-m", "venv", str(staging)], env=env)
+    pip = staging / "bin/pip"
+    python = staging / "bin/python"
+    await _run_process([str(pip), "install", "--upgrade", "pip"], env=env)
+    await _run_process([str(pip), "install", "-r", str(spec.requirements)], env=env)
+    for package in spec.extra_install:
+        await _run_process([str(pip), "install", "--no-deps", package], env=env)
+    if spec.smoke_imports:
+        code = "import importlib,sys; [importlib.import_module(x) for x in sys.argv[1:]]"
+        await _run_process([str(python), "-c", code, *spec.smoke_imports], env=env)
+    await _fetch_nltk_resources(python, spec, env)
+    try:
+        models = await _prefetch_models(settings, python, spec, env)
+    except SetupError as exc:
+        hint = _gated_repo_hint(spec, str(exc))
+        if hint is None:
+            raise
+        raise SetupError(hint) from exc
+    models.extend(await _prepare_engine_models(settings, python, spec, env))
+    return models
+
+
+def acemusic_sources() -> list[str]:
+    """ACE Music の runtime が何から作られたか。整備の記録に残す。"""
+    return [
+        f"{ACEMUSIC_REPO_URL}@{ACEMUSIC_COMMIT}",
+        f"{ACEMUSIC_BINARY_URL}#sha256={ACEMUSIC_BINARY_SHA256}",
+    ]
+
+
+def _acemusic_seed() -> Path | None:
+    """隔離して確かめたときの置き場。あれば取り直さずに使い回す（無ければ None）。"""
+    value = os.environ.get(ACEMUSIC_SEED_ENV)
+    if not value:
+        return None
+    path = Path(value)
+    return path if path.is_dir() else None
+
+
+def _fetch_verified(url: str, target: Path, sha256: str) -> None:
+    """url を target へ取り、SHA-256 が固定した値と違えば捨てる。"""
+    import urllib.request
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    with urllib.request.urlopen(url, timeout=60) as reply, target.open("wb") as out:  # noqa: S310 - 固定の https URL
+        while True:
+            chunk = reply.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+            out.write(chunk)
+    if digest.hexdigest() != sha256:
+        target.unlink(missing_ok=True)
+        raise SetupError(f"checksum mismatch for {url}: got {digest.hexdigest()}, expected {sha256}")
+
+
+def _sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _extract_acemusic_binary(archive: Path, target: Path) -> None:
+    """tar.gz から実行ファイル `acemusic` だけを取り出す。ほかの名前・種類は読まない。"""
+    import tarfile
+
+    with tarfile.open(archive, "r:gz") as tar:
+        member = next((m for m in tar.getmembers() if m.name in {"acemusic", "./acemusic"} and m.isfile()), None)
+        if member is None:
+            raise SetupError("the acemusic archive does not contain the acemusic program")
+        source = tar.extractfile(member)
+        if source is None:
+            raise SetupError("the acemusic archive could not be read")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with source, target.open("wb") as out:
+            shutil.copyfileobj(source, out)
+    target.chmod(0o755)
+
+
+async def _acemusic_uv(settings: Settings, env: dict[str, str]) -> str:
+    """uv の場所。PATH に無ければ、固定した版を専用の venv へ入れて使う（sudo を使わない）。"""
+    found = shutil.which("uv")
+    if found:
+        return found
+    boot = settings.cache_dir / "uv-boot"
+    uv = boot / "bin/uv"
+    if not uv.exists():
+        await _run_process([_runtime_bootstrap_python(), "-m", "venv", str(boot)], env=env)
+        await _run_process([str(boot / "bin/pip"), "install", ACEMUSIC_UV], env=env)
+    return str(uv)
+
+
+async def _acemusic_checkout(source: Path, seed: Path | None, env: dict[str, str]) -> None:
+    """上流のコードを固定した commit で取り出す。seed があればそこから写し、無ければ GitHub から取る。"""
+    git = shutil.which("git")
+    if git is None:
+        raise SetupError("git is required to provision the ACE Music runtime")
+    seed_repo = seed / "repo" if seed else None
+    if seed_repo and (seed_repo / ".git").exists():
+        await _run_process([git, "clone", "--no-checkout", str(seed_repo), str(source)], env=env)
+    else:
+        source.mkdir(parents=True, exist_ok=True)
+        await _run_process([git, "init", "-q", str(source)], env=env)
+        await _run_process([git, "-C", str(source), "remote", "add", "origin", ACEMUSIC_REPO_URL], env=env)
+        await _run_process([git, "-C", str(source), "fetch", "--depth", "1", "origin", ACEMUSIC_COMMIT], env=env)
+    await _run_process([git, "-C", str(source), "checkout", "-q", "--detach", ACEMUSIC_COMMIT], env=env)
+    head = (await _run_process([git, "-C", str(source), "rev-parse", "HEAD"], env=env, capture=True)).strip()
+    if head != ACEMUSIC_COMMIT:
+        raise SetupError(f"ACE Music source is at {head}, expected {ACEMUSIC_COMMIT}")
+
+
+async def _provision_acemusic(
+    settings: Settings, spec: RuntimeSpec, staging: Path, env: dict[str, str]
+) -> list[dict]:
+    """ACE Music v1 Flash の runtime: uv の venv（Python 3.14・vLLM の ROCm 版）+ Rust の実行ファイル + 重み。
+
+    ACE-Step の music-rocm（torch 2.10・Python 3.11/3.12）とは混ぜない。別の venv に、公式の手順
+    （docs/INSTALL.md の「Linux with an AMD GPU」）どおりに入れる:
+        uv venv --python 3.14
+        uv pip install vllm==... --extra-index-url ...   （requirements.txt）
+        uv sync --inexact                                  （上流のコード。--no-editable で venv に閉じる）
+    seed（SONICFORGE_ACEMUSIC_SEED_DIR）があれば uv のキャッシュ・コードの写し・実行ファイル・重みを
+    そこから使い回す。vLLM の wheel だけで 10GB を超え、取り直しは遅い。
+    """
+    seed = _acemusic_seed()
+    uv_env = dict(env)
+    seed_cache = seed / "uvcache" if seed else None
+    uv_env["UV_CACHE_DIR"] = str(seed_cache if seed_cache and seed_cache.is_dir() else settings.cache_dir / "uv")
+    uv_env["UV_PROJECT_ENVIRONMENT"] = str(staging)
+    # 上流の uv.lock の解決に任せず、vLLM が連れてきた ROCm 版の torch を壊さない。
+    uv_env.pop("VIRTUAL_ENV", None)
+    uv = await _acemusic_uv(settings, env)
+    python = staging / "bin/python"
+    source = staging.parent / f"{staging.name}-src"
+    try:
+        await _run_process([uv, "venv", "--python", ACEMUSIC_PYTHON_VERSION, str(staging)], env=uv_env)
+        await _run_process(
+            [uv, "pip", "install", "--python", str(python), "-r", str(spec.requirements)], env=uv_env
+        )
+        await _acemusic_checkout(source, seed, env)
+        await _run_process(
+            [uv, "sync", "--inexact", "--no-editable", "--project", str(source), "--python", str(python)],
+            env=uv_env,
+        )
+    finally:
+        shutil.rmtree(source, ignore_errors=True)
+
+    # 実行ファイル。release の tar.gz を固定した SHA-256 で確かめてから取り出す。
+    archive = staging.parent / f"{staging.name}-acemusic.tar.gz"
+    try:
+        local = seed / "dl" / "acemusic-linux-x86_64.tar.gz" if seed else None
+        if local and local.is_file() and _sha256_of(local) == ACEMUSIC_BINARY_SHA256:
+            shutil.copyfile(local, archive)
+        else:
+            await asyncio.to_thread(_fetch_verified, ACEMUSIC_BINARY_URL, archive, ACEMUSIC_BINARY_SHA256)
+        _extract_acemusic_binary(archive, staging / "bin/acemusic")
+    finally:
+        archive.unlink(missing_ok=True)
+
+    # smoke: import と、実行ファイルが起動すること。GPU は使わない（重みは読まない）。
+    if spec.smoke_imports:
+        code = "import importlib,sys; [importlib.import_module(x) for x in sys.argv[1:]]"
+        await _run_process([str(python), "-c", code, *spec.smoke_imports], env=env)
+    version = await _run_process([str(staging / "bin/acemusic"), "--version"], env=env, capture=True)
+    if "acemusic" not in version.lower():
+        raise SetupError("the acemusic program did not report its version")
+    await _run_process([str(staging / "bin/acemusic"), "hardware", "--json"], env=env, capture=True)
+
+    models: list[dict] = []
+    if os.environ.get("SONICFORGE_SETUP_SKIP_MODEL_PREFETCH") == "1":
+        return models
+    destination = settings.models_dir / "acemusic"
+    if seed and (seed / "models" / "lm").is_dir() and not (destination / "lm").exists():
+        partial = destination.with_name(destination.name + ".partial")
+        shutil.rmtree(partial, ignore_errors=True)
+        partial.parent.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(shutil.copytree, seed / "models", partial)
+        shutil.rmtree(destination, ignore_errors=True)
+        partial.rename(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    # 足りない分と欠けたファイルだけを取る（長さと SHA-256 が hub の一覧と合ったものは取り直さない）。
+    config = settings.cache_dir / "acemusic" / "xdg-config"
+    config.mkdir(parents=True, exist_ok=True)
+    download_env = {**env, "XDG_CONFIG_HOME": str(config)}
+    await _run_process(
+        [str(staging / "bin/acemusic"), "download", "--models", str(destination),
+         "--source", "huggingface", "--json", "--quiet"],
+        env=download_env,
+        capture=True,
+    )
+    folders = sorted(item.name for item in destination.iterdir() if item.is_dir())
+    for needed in ("lm", "dit", "decoder"):
+        if needed not in folders:
+            raise SetupError(f"ACE Music model folder is missing: {needed}")
+    models.append({
+        "model": ACEMUSIC_MODEL,
+        "path": str(destination),
+        "folders": folders,
+        "source": ACEMUSIC_MODEL_URL,
+        "license": ACEMUSIC_LICENSE_ID,
+    })
+    return models
+
+
 async def _build_runtime(settings: Settings, spec: RuntimeSpec) -> dict:
     active = settings.runtime_dir / spec.runtime_id
     fingerprint = _fingerprint(spec)
@@ -778,31 +1049,16 @@ async def _build_runtime(settings: Settings, spec: RuntimeSpec) -> dict:
     if spec.component == "music":
         env["ACESTEP_CHECKPOINTS_DIR"] = str(settings.models_dir / "ace-step")
     try:
-        await _run_process([_runtime_bootstrap_python(), "-m", "venv", str(staging)], env=env)
-        pip = staging / "bin/pip"
-        python = staging / "bin/python"
-        await _run_process([str(pip), "install", "--upgrade", "pip"], env=env)
-        await _run_process([str(pip), "install", "-r", str(spec.requirements)], env=env)
-        for package in spec.extra_install:
-            await _run_process([str(pip), "install", "--no-deps", package], env=env)
-        if spec.smoke_imports:
-            code = "import importlib,sys; [importlib.import_module(x) for x in sys.argv[1:]]"
-            await _run_process([str(python), "-c", code, *spec.smoke_imports], env=env)
-        await _fetch_nltk_resources(python, spec, env)
-        try:
-            models = await _prefetch_models(settings, python, spec, env)
-        except SetupError as exc:
-            hint = _gated_repo_hint(spec, str(exc))
-            if hint is None:
-                raise
-            raise SetupError(hint) from exc
-        models.extend(await _prepare_engine_models(settings, python, spec, env))
+        if spec.installer == "acemusic":
+            models = await _provision_acemusic(settings, spec, staging, env)
+        else:
+            models = await _provision_pip_runtime(settings, spec, staging, env)
         meta = {
             "runtime_id": spec.runtime_id,
             "backend": detect_backend(),
             "requirements_sha256": hashlib.sha256(spec.requirements.read_bytes()).hexdigest(),
             "fingerprint": fingerprint,
-            "sources": list(spec.extra_install),
+            "sources": acemusic_sources() if spec.installer == "acemusic" else list(spec.extra_install),
             "models": models,
             "installed": True,
         }

@@ -47,6 +47,9 @@ class WorkerError(RuntimeError):
 # 選んだときだけ使う高品質の engine。既定の道（Qwen3-TTS・Stable Audio）は変えない。
 IRODORI_ENGINE = "tts.irodori"  # tts_models.IRODORI_ENGINE と同じ
 MOSS_SFX_ENGINE = "audio.moss-sfx"
+# ACE Music v1 Flash。選んだときだけ使う音楽の engine（既定は ACE-Step のまま）。
+ACEMUSIC_ENGINE = "music.acemusic-v1-flash"
+ACEMUSIC_RUNTIME_ID = "music-acemusic-rocm"
 
 
 def _runtime_python(settings: Settings, runtime_id: str) -> Path | None:
@@ -107,6 +110,15 @@ def route(
             py,
             settings.repo_root / "worker_packs/whisper/worker.py",
         )
+    if task.startswith("music.") and routing_engine == ACEMUSIC_ENGINE:
+        py = _runtime_python(settings, ACEMUSIC_RUNTIME_ID)
+        if not py:
+            raise WorkerError("ACE Music runtime is not installed (setup: music-acemusic)")
+        return (
+            ACEMUSIC_ENGINE,
+            py,
+            settings.repo_root / "worker_packs/acemusic/worker.py",
+        )
     if task.startswith("audio.") and routing_engine == MOSS_SFX_ENGINE:
         py = _runtime_python(settings, "sfx-moss-rocm")
         if not py:
@@ -132,6 +144,15 @@ def route(
                 "music.ace-step-1.5",
                 py,
                 settings.repo_root / "worker_packs/acestep/worker.py",
+            )
+        # ACE-Step が入っていない機械で ACE Music だけ入っているなら、そちらで作る。ACE-Step が
+        # あるときは従来どおり ACE-Step（既定は変えない）。
+        py = _runtime_python(settings, ACEMUSIC_RUNTIME_ID)
+        if py and not os.environ.get("SONICFORGE_MUSIC_COMMAND"):
+            return (
+                ACEMUSIC_ENGINE,
+                py,
+                settings.repo_root / "worker_packs/acemusic/worker.py",
             )
         env_name = "SONICFORGE_MUSIC_COMMAND"
 
@@ -217,6 +238,21 @@ def _worker_environment(
         # 22.9 GiB を持っていても ACE-Step は 20 GiB 使える前提で構成を組み、
         # 読み込みの途中で OOM する（実測 2026-09-15）。
         env["MAX_CUDA_VRAM"] = "20"
+    if engine_id == ACEMUSIC_ENGINE:
+        # service と曲の置き場・設定は SonicForge の cache の中に閉じる（利用者の ~/.config や
+        # ~/.local/share を使わない）。models は setup が置いた場所。生成は cache のみで、
+        # 取得（hub への接続）は整備の時点で済んでいる。
+        home = settings.cache_dir / "acemusic"
+        env.update({
+            "SONICFORGE_ACEMUSIC_HOME": str(home),
+            "SONICFORGE_ACEMUSIC_MODELS": str(settings.models_dir / "acemusic"),
+            "XDG_CONFIG_HOME": str(home / "xdg-config"),
+            "XDG_DATA_HOME": str(home / "xdg-data"),
+            "HF_HUB_OFFLINE": "1",
+            "TRANSFORMERS_OFFLINE": "1",
+        })
+        # 他の engine 向けの値が service へ漏れないように。
+        env.pop("ACEMUSIC_HOST", None)
     if engine_id in {"audio.stable-audio-3", "tts.gpt-sovits", IRODORI_ENGINE, MOSS_SFX_ENGINE}:
         # Provisioning downloads complete snapshots before atomic activation.
         # Generation is cache-only so metadata probes cannot turn an installed
@@ -288,7 +324,12 @@ async def _stderr_tail(stream: asyncio.StreamReader | None) -> bytes:
 #
 # 常駐させるのは speech（TTS / ASR）だけにする。音楽と効果音は 1 回が数分かかる
 # 上に大きく、抱えたままにする利点が無い。
-_WARM_ENGINES = frozenset({"tts.qwen3", "tts.gpt-sovits", "asr.whisper", IRODORI_ENGINE})
+#
+# 例外は ACE Music。service の起動に約 135 秒かかり（VRAM の山 27.8 GiB）、曲そのものは
+# 45 秒の曲で約 19 秒。続けて頼まれるなら起動のほうが圧倒的に重いので、抱える。ただし常駐の
+# 間は約 16 GiB を握るので、誰も使わない時間（WARM_IDLE_SEC）が続いたら降ろし、
+# 場所が要るとき（release_idle_now）にも降ろす。降ろすときは worker が service を止める。
+_WARM_ENGINES = frozenset({"tts.qwen3", "tts.gpt-sovits", "asr.whisper", IRODORI_ENGINE, ACEMUSIC_ENGINE})
 # 枠を絞って走るときだけ、続けて作る間そのまま抱えておいてよい engine。
 #
 # 音楽をふだん抱えないのは、載せたままだと 31.9GiB のカードで画像や他の音楽の
@@ -393,6 +434,8 @@ async def retire_warm_workers() -> None:
 #   sfx    2026-09-14  Stable Audio 3 small で約 3 GiB
 _ENGINE_VRAM_ESTIMATE: dict[str, int] = {
     "music.ace-step-1.5": 8 * 1024**3,
+    # 2026-12-12 実測（R9700）: service が温まった状態で約 16.4 GiB（起動中の山は 27.8 GiB）。
+    ACEMUSIC_ENGINE: 17 * 1024**3,
     "tts.qwen3": 2 * 1024**3,
     "tts.gpt-sovits": 3 * 1024**3,
     "tts.style-bert-vits2": 2 * 1024**3,

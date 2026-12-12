@@ -53,6 +53,11 @@ IRODORI_PEAK_BYTES = 4 * 1024**3
 # 握っていた（rocm-smi）。復号の畳み込みは MIOpen が最大 2.58 GB の作業域を
 # 求める。仮の 10 GiB では他の生成と並べて落ちるので、18 GiB で借りる。
 MOSS_SFX_PEAK_BYTES = 18 * 1024**3
+# ACE Music v1 Flash（vLLM bf16 + PyTorch の DiT・decoder）。2026-12-12 の実測（R9700）で、service の
+# 起動中（モデルを載せて温める約 135 秒）の山が 27.8 GiB、起動後の生成中は 16.4 GiB。
+# 起動の山を借りないと、起動の途中で他の仕事に取られて落ちる。小さい枠へ落とす道（offload）は
+# 無いので minimum_bytes は申告しない（全部借りるか、待つか）。
+ACEMUSIC_PEAK_BYTES = 28 * 1024**3
 from .audio import inspect_wav
 from .config import Settings
 from . import voice_catalog
@@ -61,6 +66,7 @@ from .events import EventBus
 from .host.client import ControlDeckHostClient, HostApiError, HostIdentity
 from .host.files import commit_file
 from .workers import (
+    ACEMUSIC_ENGINE,
     IRODORI_ENGINE,
     MOSS_SFX_ENGINE,
     WorkerError,
@@ -491,6 +497,13 @@ class JobManager:
         # 新しい task を足した途端に、測ってもいないのに 20 GiB・占有で申告される。
         # 音楽は名前で名指しし、知らない task は見積りが無いと言って断る。
         is_music = task.startswith("music.")
+        if is_music and engine is None and getattr(self, "settings", None) is not None:
+            # engine を選んでいなくても、ACE-Step が無く ACE Music だけの機械では ACE Music で作る
+            # （route と同じ判断）。見積りだけ ACE-Step のままだと、起動の山 27.8 GiB を借りない。
+            try:
+                engine = route(self.settings, task, request.get("content_language", "auto"), None)[0]
+            except WorkerError:
+                engine = None
         if task == "speech.tts.synthesize" and engine == "tts.gpt-sovits":
             # 実測 1,612,531,200 bytes（R9700 / gfx1201、3 回目）。
             peak = 1_612_531_200
@@ -516,6 +529,11 @@ class JobManager:
             peak = 4 * 1024**3          # CPU 経路なので lease は取らない
             runtime = 180
             residency = "sonicforge:stable-audio-3"
+        elif is_music and engine == ACEMUSIC_ENGINE:
+            peak = ACEMUSIC_PEAK_BYTES
+            # 起動 約 135 秒 + 曲（45 秒の曲で約 19 秒）。温まっていれば後者だけ。
+            runtime = 420
+            residency = "sonicforge:acemusic"
         elif not is_music:
             raise WorkerError(
                 f"no measured GPU estimate for task {task}; add one before routing it to the GPU"
@@ -546,7 +564,7 @@ class JobManager:
                 # 22.9 GiB を持ったままでも入る。下限を申告しないと broker は
                 # 「20 GiB 全部か、さもなくば待て」しか選べず、LLM が使用中の
                 # 間はずっと待つ（実測: 9 分待っても進まない）。
-                **({"minimum_bytes": MUSIC_MINIMUM_VRAM_BYTES} if is_music else {}),
+                **({"minimum_bytes": MUSIC_MINIMUM_VRAM_BYTES} if is_music and engine != ACEMUSIC_ENGINE else {}),
             },
             # 音楽だけ device を占有する。20 GiB を要るので、LLM が載ったままでは
             # そもそも同居できない。以前 exclusive を諦めて shared-safe にしていたのは、

@@ -1,5 +1,7 @@
 # Reference Repositories and Research Notes
 
+> **0.13.0（2026-12-12）: ACE-Step は削除した。音楽の engine は ACE Music v1 Flash だけ**（[docs/21-ace-music.md](21-ace-music.md)）。以下の ACE-Step の記述は、選んだ当時の調査の記録として残す。
+
 Status: Reference / update before major engine adoption  
 Last reviewed: 2026-08-25
 

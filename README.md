@@ -9,6 +9,7 @@ It is deliberately isolated from ControlDeck core and from MediaForge runtime en
 - mixed Japanese/English speech and game-localization workflows
 - voice cloning, voice design and expressive dialogue rendering
 - Japanese speech with **Irodori-TTS** (optional `tts-irodori` pack): order the voice and delivery by a Japanese description, or read in the voice of a sample audio; the same `generate` / `voice/create` / MCP routes as the default engine (`docs/19-hq-audio-models.md` §5)
+- music with vocals or instrumental, up to 10 minutes, with **ACE Music v1 Flash** (the only music engine; `docs/21-ace-music.md`; ACE-Step was removed in 0.13.0). Music generation uses [ACE Music](https://acemusic.ai) — ACE Music v1 Flash ([model](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash)) is licensed under the ACE Music v1 Flash Community License; its output may not be used to train other models
 - game-oriented SFX, ambience, UI sound and voice-pack generation
 - local music generation, remix, extension and loop workflows
 - Localization Studio for bilingual dialogue batches and project export
@@ -62,6 +63,7 @@ Read in this order:
 14. [Release distribution and publisher signing](docs/13-release-distribution-and-signing.md)
 15. [Bilingual UX and critical design review](docs/14-bilingual-ux-and-critical-review.md)
 16. [Music and SFX researched implementation plan](docs/15-music-and-sfx-generation-plan.md)
+    - ACE Music v1 Flash (selectable music engine, attribution to [ACE Music](https://acemusic.ai)): [docs/21-ace-music.md](docs/21-ace-music.md)
 17. [Typed media pipeline, agent and delivery architecture](docs/16-pipeline-agent-and-delivery-architecture.md)
 18. [M5 edge agent and voice-chat architecture](docs/17-m5-edge-agent-and-voice-chat.md)
 19. [ControlDeck Generic AI/Media Gateway integration](docs/18-controldeck-generic-ai-media-gateway.md)
@@ -106,7 +108,7 @@ When these disagree with this repository, stop implementation, identify which co
 - ControlDeck owns LLM admission and optional LLM residency holds
 - release authorization uses a trusted publisher Ed25519 key; artifact SHA-256 is bound inside the signed manifest
 - Game Audio baseline: Stable Audio 3 Small-SFX on CPU, pending target validation
-- Music baseline: ACE-Step 1.5 on an accelerator with Stable Audio 3 Small-Music planned as CPU fallback, pending target validation
+- Music baseline: ACE Music v1 Flash on an AMD ROCm GPU (vLLM + PyTorch; ACE-Step was removed in 0.13.0)
 - v1 browser/device live audio transport: WebSocket
 - existing M5/edge clients may connect directly over trusted LAN for basic local speech; optional ControlDeck Device Relay is used only when Host-owned capabilities are needed
 - Device Relay credentials follow the ordinary ControlDeck Add-on maximum TTL policy; there is no SonicForge-only long-lived token exception

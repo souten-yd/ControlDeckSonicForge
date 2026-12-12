@@ -1,6 +1,8 @@
 # 19. 高品質の音のモデル（MOSS-SoundEffect v2.0・Irodori-TTS v4.1 ほか）
 
-Status: 評価中（2026-12-07）。既定の道（Qwen3-TTS・Stable Audio 3 Small-SFX・ACE-Step 1.5）は変えない。新しいモデルは選んだときだけ使う。
+> **0.13.0（2026-12-12）: ACE-Step は削除した。音楽の engine は ACE Music v1 Flash だけ**（[docs/21-ace-music.md](21-ace-music.md)）。以下の ACE-Step の記述は、選んだ当時の調査の記録として残す。
+
+Status: 評価中（2026-12-07）。既定の道（Qwen3-TTS・Stable Audio 3 Small-SFX）は変えない。新しいモデルは選んだときだけ使う。
 
 ## 1. 何を足したか
 

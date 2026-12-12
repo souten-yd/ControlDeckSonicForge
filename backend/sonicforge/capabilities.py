@@ -6,14 +6,35 @@ from . import __version__
 from .db import SetupComponent
 
 
+# 音楽の実行環境。0.13.0 で ACE-Step（music-rocm）を消し、ACE Music v1 Flash だけになった。
+MUSIC_RUNTIME_ID = "music-acemusic-rocm"
+
+
+def effective_state(row: SetupComponent) -> str:
+    """保存された状態を、いまのコードが使える物かで読み替える。
+
+    0.12.x までに ACE-Step を入れた機械には「music = available」の行が残る。その行が指す
+    実行環境（music-rocm）はもう使わない。そのまま available と数えると、画面は「作れる」と
+    言ってジョブが落ちる。ACE Music の実行環境で入れたものだけを available とし、古い行は
+    missing（入れ直しが要る）として扱う。
+    """
+    if row.id == "music" and row.state == "available":
+        detail = row.detail if isinstance(row.detail, dict) else {}
+        runtime = detail.get("runtime_id")
+        if runtime is not None and runtime != MUSIC_RUNTIME_ID:
+            return "missing"
+    return row.state
+
+
 def _state(session: Session, component: str) -> str:
     row = session.get(SetupComponent, component)
-    return row.state if row else "missing"
+    return effective_state(row) if row else "missing"
 
 
 def capability_document(session: Session, *, fake_enabled: bool = False) -> dict:
     speech = _state(session, "speech-essentials") == "available" or fake_enabled
     game = _state(session, "game-audio") == "available" or fake_enabled
+    # 音楽は ACE Music v1 Flash だけ（component "music"）。
     music = _state(session, "music") == "available" or fake_enabled
     def entry(cid: str, available: bool, features: dict, optional: bool = False) -> dict:
         return {

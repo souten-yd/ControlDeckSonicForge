@@ -57,7 +57,7 @@ export const MUSIC_MOODS = [
   { id: "retro", ja: "レトロなチップチューン風", en: "retro chiptune style" },
 ] as const;
 
-/* 歌詞を書き始めるためのひな形。節の目印（[verse] / [chorus]）が入っていると ACE-Step の構成が安定する。 */
+/* 歌詞を書き始めるためのひな形。節の目印（[verse] / [chorus]）が入っていると ACE Music の構成が安定する。 */
 export const LYRIC_PRESETS = [
   { id: "chorus", ja: "[chorus]\nここにサビの歌詞\nもう一行", en: "[chorus]\nyour chorus line here\none more line" },
   { id: "verseChorus", ja: "[verse]\nここにAメロの歌詞\nもう一行\n[chorus]\nここにサビの歌詞\nもう一行", en: "[verse]\nyour verse line here\none more line\n[chorus]\nyour chorus line here\none more line" },
@@ -92,6 +92,11 @@ export const IRODORI_ENGINE = "tts.irodori";
 export const STABLE_AUDIO_SFX_ENGINE = "audio.stable-audio-3";
 export const MOSS_SFX_ENGINE = "audio.moss-sfx";
 export const MOSS_SFX_COMPONENT = "sfx-moss";
+/* 音楽の engine は ACE Music v1 Flash だけ。選ぶ欄は無い。 */
+/* ACE Music v1 Flash の出所（ライセンス第 3 節）。使う画面に "ACE Music" をこの URL へのリンクで出す。 */
+export const ACEMUSIC_SITE = "https://acemusic.ai";
+export const ACEMUSIC_MODEL_URL = "https://huggingface.co/ACE-Music/ACE-Music-V1-Flash";
+export const ACEMUSIC_TERMS = "acemusic-v1-flash-community-license";
 export const IRODORI_COMPONENT = "tts-irodori";
 export const GPT_SOVITS_BASE_MODEL = "lj1995/GPT-SoVITS";
 

@@ -6,7 +6,7 @@ import {
 import { api, commonParts, defaultCommon, type CommonOptions, type TtsPreferences } from "./api";
 import { AudioInput, emptySlot, type AudioSlot } from "./AudioInput";
 import {
-  BUILT_IN_SPEAKERS, GPT_SOVITS_ENGINE, IRODORI_COMPONENT, IRODORI_ENGINE, LANGUAGES, LYRIC_PRESETS, MOSS_MAX_SEC, MOSS_MIN_SEC, MOSS_SFX_COMPONENT, MOSS_SFX_ENGINE,
+  BUILT_IN_SPEAKERS, GPT_SOVITS_ENGINE, IRODORI_COMPONENT, IRODORI_ENGINE, LANGUAGES, LYRIC_PRESETS, ACEMUSIC_MODEL_URL, ACEMUSIC_SITE, MOSS_MAX_SEC, MOSS_MIN_SEC, MOSS_SFX_COMPONENT, MOSS_SFX_ENGINE,
   MUSIC_MAX_SEC, MUSIC_MIN_SEC, MUSIC_MOODS, QWEN_ENGINE, STABLE_AUDIO_SFX_ENGINE,
   SFX_KINDS, SFX_MAX_SEC, SFX_MIN_SEC, SPEECH_STYLES, VOCAL_LANGUAGES, type PurposeId,
 } from "./constants";
@@ -299,6 +299,21 @@ export const musicForm = createStore({
   prompt: "", mood: "auto", seconds: 30, vocal: "off", lyrics: "", loop: false, bpm: "", vocalLanguage: "auto", common: defaultCommon(),
 });
 
+/* ACE Music v1 Flash の出所（音楽の唯一の engine なので、音楽の画面に常に出す）。ライセンス第 3 節: 使う画面に "ACE Music" を acemusic.ai へのリンクで、
+   通常の補足文字より小さくせず、ホバーでだけ出さず、常に見える形で出す。 */
+export function AceMusicCredit() {
+  useLocale();
+  return (
+    <p className="fk-hint" data-credit="acemusic">
+      {t("credit.acemusic.lead")}
+      <a href={ACEMUSIC_SITE} target="_blank" rel="noreferrer noopener">ACE Music</a>
+      {t("credit.acemusic.tail")}
+      {" "}
+      <a href={ACEMUSIC_MODEL_URL} target="_blank" rel="noreferrer noopener">{t("credit.acemusic.model")}</a>
+    </p>
+  );
+}
+
 export function MusicForm() {
   useLocale();
   const form = musicForm.use((state) => state);
@@ -331,6 +346,7 @@ export function MusicForm() {
   return (
     <CreateLayout purpose="music" onSubmit={submit} submitLabel={t("fk.create")} disabled={gated} error={error}>
       <SetupGate capability="music.generate" />
+      <AceMusicCredit />
       <Field label={t("music.prompt")} htmlFor="music-prompt">
         <TextArea id="music-prompt" rows={3} maxLength={2000} value={form.prompt} placeholder={t("music.promptPlaceholder")}
           onChange={(event) => musicForm.set({ prompt: event.target.value })} />

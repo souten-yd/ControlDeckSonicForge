@@ -49,6 +49,12 @@ class TtsSampleInstall(BaseModel):
     accepted_terms: bool = False
 
 
+# 音楽の engine は ACE Music v1 Flash だけ（0.13.0 で ACE-Step を消した）。
+MUSIC_ENGINE = "music.acemusic-v1-flash"
+# 消した ACE-Step の指定。保存済みの依頼・古い呼び出し側に残っていても落とさず、ACE Music へ寄せる。
+LEGACY_MUSIC_ENGINES = frozenset({"music.ace-step-1.5", "music.ace-step", "ace-step", "acestep"})
+
+
 class TaskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task: TaskName
@@ -65,6 +71,13 @@ class TaskRequest(BaseModel):
     def validate_task(self):
         if any(str(key).startswith("_internal_") for key in self.input):
             raise ValueError("internal task fields cannot be supplied by clients")
+        if self.task == "music.generate":
+            engine = (self.routing.engine or "").strip().lower()
+            if engine in LEGACY_MUSIC_ENGINES or engine.startswith("music.ace-step"):
+                self.routing.engine = MUSIC_ENGINE
+            model = (self.routing.model or "").lower()
+            if model.startswith("acestep") or model.startswith("ace-step"):
+                self.routing.model = None
         if self.task == "speech.tts.synthesize" and not str(
             self.input.get("text", "")
         ).strip():
@@ -254,7 +267,7 @@ ENGINE_DURATION_LIMITS: dict[tuple[str, str], tuple[float, float]] = {
 DURATION_MIN = min(low for low, _ in DURATION_LIMITS.values())
 DURATION_MAX = max(high for _, high in DURATION_LIMITS.values())
 
-# 歌わせられる言語。ACE-Step の VALID_LANGUAGES の部分集合で、"auto" は
+# 歌わせられる言語（ACE Music は約 30 言語だが、受け付けるのは確かめたものだけ）。"auto" は
 # 「歌詞から推定させる」（worker が "unknown" へ写す）。
 VOCAL_LANGUAGES = frozenset({
     "auto", "ja", "en", "zh", "ko", "es", "fr", "de", "it", "pt", "ru",
@@ -299,7 +312,7 @@ class SetupApplyRequest(BaseModel):
     components: list[
         Literal["speech-essentials", "gpt-sovits", "game-audio", "music",
                 "speech-check", "sfx-moss", "tts-irodori"]
-    ] = Field(default_factory=list, max_length=7)
+    ] = Field(default_factory=list, max_length=8)
     accepted_terms: list[str] = Field(default_factory=list, max_length=16)
 
 

@@ -1,5 +1,17 @@
 # 変更履歴
 
+## 0.13.0 — 2026-12-12
+
+- **音楽の生成を ACE Music v1 Flash だけにした。ACE-Step を機能ごと削除した。**（利用者の決定。）歌入り・楽器だけの曲を最長 10 分まで、日本語の歌詞にも対応して作る。画面・MCP（`sonic.generate`）・ControlDeck からの音楽の依頼は、すべて ACE Music へ行く。engine を選ぶ欄は無い。設計と数字は `docs/21-ace-music.md`。
+- **利用者への影響。**
+  - 音楽の `routing.engine`（`music.ace-step-1.5` など）・`routing.model`（`acestep-*`）の指定は、ACE Music へ読み替える（エラーにしない）。保存済みの依頼の再実行も同じ。
+  - **ACE-Step の実行環境（`music-rocm`）と重みは不要になった。** 新しい音楽の実行環境が入ると自動で消える（`runtime-state/music-rocm` 約 14GB・`models/ace-step`・`cache/ace-step`）。手で消すなら `sonic-forge purge-ace-step [--dry-run]`。
+  - **更新したあと、設定の「音楽」から ACE Music を入れ直す必要がある**（実行環境の venv は約 20GB・重み約 10GB・Community License への同意が要る）。入れるまで、音楽は「準備が要る」と表示される（ジョブが落ちることはない）。
+  - 環境変数 `SONICFORGE_ACESTEP_*`・`MAX_CUDA_VRAM`（ACE-Step 用）は使わなくなった。
+- **出所の表示（ライセンス第 3 節）。** 音楽の画面と設定画面に、"ACE Music"（https://acemusic.ai）のリンクとモデルの配布元（https://huggingface.co/ACE-Music/ACE-Music-V1-Flash）を出す。`--help` / `--version`・README・`docs/21`・MCP のスキーマ・`/models` の `attribution`・生成の結果にも入れた。生成した WAV には AI 生成の印（INFO/ICMT）を付ける。生成した音声で他のモデルを学習してはいけない。
+- 実行環境 `music-acemusic-rocm`（component `music`）: uv・Python 3.14・vLLM の ROCm 版・上流のコードを commit で固定・Rust の実行ファイルを SHA-256 で固定・重み約 10GB。`SONICFORGE_ACEMUSIC_SEED_DIR` で、取得済みのキャッシュ・重みを使い回せる。
+- 担い手 `worker_packs/acemusic`: service を要るときだけ起こし（起動 約 135 秒・山 27.8 GiB）、使わない時間が続く・降ろす頼み・SIGTERM のどれでも止めて GPU を返す。broker へは起動の山 28 GiB を占有で申告し、常駐の申告と「退いてくれ」にも載せる。
+
 ## 0.12.0 — 2026-12-09
 
 - 声づくりの主な道を ControlDeck の Project Lab「声と立ち絵」へ移した（画面は ControlDeck 本体のもの。SonicForge の画面には入口を足していない）。

@@ -311,7 +311,7 @@ Initial replaceable candidates:
 - ASR Japanese-specialist: Kotoba-Whisper v2.0 candidate
 - ASR low-resource Japanese: ReazonSpeech K2 candidate
 - ASR English/multilingual route: evaluate an appropriate current multilingual ASR/Whisper-family adapter; do not force a Japanese-specialized model to serve English merely for architectural uniformity
-- Music: ACE-Step 1.5 candidate
+- Music: ACE Music v1 Flash (ACE-Step was removed in 0.13.0; see docs/21-ace-music.md)
 - SFX/audio: Stable Audio 3 Small-SFX candidate; TangoFlux evaluation alternative
 
 Qwen3-TTS officially advertises Japanese and English among its supported languages, so it is a strong bilingual TTS candidate; local quality/hardware evidence is still required before promotion.

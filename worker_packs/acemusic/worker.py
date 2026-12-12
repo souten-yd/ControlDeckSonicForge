@@ -198,8 +198,14 @@ def _paths() -> dict[str, Path]:
     }
 
 
+# PyTorch の割り当ての設定（SonicForge の service の unit が音声のために expandable_segments:True を入れる）を、
+# ACE Music の service へは渡さない。渡すと vLLM（ROCm）の言語モデルが温めの生成で壊れた出力を返し、
+# 「The language model did not close the plan」で起動に失敗する（2026-12-12 本番で再現。外すと同じ環境で通る）。
+_DROPPED_ENV = ("PYTORCH_ALLOC_CONF", "PYTORCH_HIP_ALLOC_CONF", "PYTORCH_CUDA_ALLOC_CONF")
+
+
 def _service_env(port: int) -> dict[str, str]:
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k not in _DROPPED_ENV}
     env["ACEMUSIC_PYTHON"] = sys.executable
     env["ACEMUSIC_HOST"] = f"http://127.0.0.1:{port}"
     return env

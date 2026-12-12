@@ -718,11 +718,11 @@ def test_documents_carry_the_attribution_and_the_terms():
     assert "ACE Music v1 Flash" in schema and "acemusic.ai" in schema and "ace-step-1.5\"" not in schema.replace("music.ace-step-1.5 は", "")
 
 
-def test_version_is_0_13_0():
+def test_code_and_addon_versions_agree():
+    """コードの版と addon.json の版がそろう（版を上げるたびに数字を書き換えなくてよいように、決め打ちしない）。"""
     from sonicforge import __version__
 
-    assert __version__ == "0.13.0"
-    assert json.loads(_read("addon.json"))["version"] == "0.13.0"
+    assert json.loads(_read("addon.json"))["version"] == __version__
 
 
 # ---------------------------------------------------------------- 実機（既定では飛ばす）
@@ -755,3 +755,15 @@ def test_real_gpu_makes_a_short_song_and_releases_the_gpu(tmp_path):
     finally:
         proc.stdin.close()
         proc.wait(timeout=120)
+
+
+def test_service_does_not_inherit_the_pytorch_allocator_setting(monkeypatch):
+    """目的: SonicForge の service の unit が音声のために入れる PyTorch の割り当ての設定（expandable_segments）を、ACE Music の service へ渡さない。
+    根拠: 2026-12-12 本番。渡すと vLLM（ROCm）の言語モデルが温めで壊れた出力を返し「The language model did not close the plan」で起動に失敗した。外すと同じ環境・重みで通った。"""
+    worker = _load_worker()
+    for key in ("PYTORCH_ALLOC_CONF", "PYTORCH_HIP_ALLOC_CONF", "PYTORCH_CUDA_ALLOC_CONF"):
+        monkeypatch.setenv(key, "expandable_segments:True")
+    monkeypatch.setenv("SOME_OTHER", "kept")
+    env = worker._service_env(23765)
+    assert not any(k in env for k in ("PYTORCH_ALLOC_CONF", "PYTORCH_HIP_ALLOC_CONF", "PYTORCH_CUDA_ALLOC_CONF"))
+    assert env["SOME_OTHER"] == "kept" and env["ACEMUSIC_HOST"] == "http://127.0.0.1:23765"

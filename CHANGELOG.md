@@ -1,5 +1,9 @@
 # 変更履歴
 
+## 0.14.0 — 2026-12-14
+
+- **保存した声をまとめて削除。** 「新しい声」の横の「選択」から声にチェックを付け、件数を確認して一括削除できます。すでに作ったオーディオは残ります。一部の声だけ削除できなかった場合は、その声を選択したまま再試行できます。
+
 ## 0.13.2 — 2026-12-12
 
 - **音楽（ACE Music）が本番で起動に失敗する不具合を直した。** SonicForge の service の unit が音声のために入れる PyTorch の割り当ての設定（`PYTORCH_*_ALLOC_CONF=expandable_segments:True`）が ACE Music の service に引き継がれ、vLLM（ROCm）の言語モデルが温めで壊れた出力を返していた（「The language model did not close the plan」）。ACE Music の service へは、この設定を渡さない。同じ環境・重みで、設定を外すと通ることを確かめた。

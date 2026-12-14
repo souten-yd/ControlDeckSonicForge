@@ -147,6 +147,121 @@ def _default_speaker(content_language: str | None, text: str = "") -> str:
     return "Ryan"
 
 
+def _clone_reference(inp: dict, recipe: dict, requested_model) -> tuple[str, dict]:
+    """声の複製に使う模型と参照（ref_audio と ref_text、または x_vector_only_mode）。"""
+    model_id = (
+        requested_model
+        or recipe.get("model_id")
+        or os.environ.get(
+            "SONICFORGE_QWEN_TTS_CLONE_MODEL",
+            "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+        )
+    )
+    # 感情ごとの見本を持っているなら、指定に近いものを選ぶ。持っていなければ
+    # 従来どおり単一の参照を使う。
+    references = recipe.get("references")
+    ref_audio = recipe.get("reference_audio") or inp.get("_internal_reference_audio")
+    ref_text = recipe.get("reference_text") or inp.get("reference_text")
+    if isinstance(references, dict) and references:
+        chosen = str(inp.get("_internal_emotion_label") or "")
+        picked = references.get(chosen) or references.get("neutral")
+        if picked is None:
+            picked = next(iter(references.values()))
+        ref_audio = picked.get("audio") or ref_audio
+        ref_text = picked.get("text") or ref_text
+    if not ref_audio:
+        raise ValueError("voice clone requires a SonicForge-managed reference audio")
+    reference: dict = {"ref_audio": ref_audio}
+    if ref_text:
+        reference["ref_text"] = str(ref_text)
+    elif recipe.get("x_vector_only_mode", False):
+        reference["x_vector_only_mode"] = True
+    else:
+        raise ValueError(
+            "voice clone requires reference_text unless x_vector_only_mode is enabled"
+        )
+    return str(model_id), reference
+
+
+def _clone_batch_key(payload: dict):
+    """束ねて作れる要求なら、その鍵（同じ模型・同じ参照・同じ言語）。束ねられなければ None。"""
+    request = payload.get("request") or {}
+    inp = request.get("input") or {}
+    voice = inp.get("_internal_voice")
+    if not isinstance(voice, dict) or voice.get("source_type") != "clone" or not voice.get("rights_confirmed"):
+        return None
+    if inp.get("_internal_retry_seed") is not None or not str(inp.get("text") or "").strip():
+        return None
+    try:
+        model_id, reference = _clone_reference(inp, dict(voice.get("recipe") or {}), (request.get("routing") or {}).get("model"))
+    except ValueError:
+        return None
+    return (model_id, json.dumps(reference, sort_keys=True), request.get("content_language"), voice.get("id"))
+
+
+def handle_batch(items: list[dict]) -> None:
+    """同じ声の複数の行を 1 回の生成で作る。結果は行ごとに、順に 1 つずつ返す。
+
+    上流の generate_voice_clone は文のリストを取る。参照（見本の音と文）からの
+    prompt は 1 回だけ作って全行で使い回す。束ねられない行は 1 行ずつ作る。
+    """
+    import numpy as np
+    import soundfile as sf
+
+    keys = [_clone_batch_key(item) for item in items]
+    if len(items) < 2 or keys[0] is None or any(key != keys[0] for key in keys):
+        for item in items:
+            handle(item)
+        return
+    first = items[0]["request"]
+    inp = first["input"]
+    voice = inp["_internal_voice"]
+    recipe = dict(voice.get("recipe") or {})
+    model_id, reference = _clone_reference(inp, recipe, (first.get("routing") or {}).get("model"))
+    content_language = first.get("content_language")
+    language = {"ja": "Japanese", "en": "English"}.get(content_language, "Auto")
+    texts = [str(item["request"]["input"]["text"]).strip() for item in items]
+    tts = _model(model_id)
+    _emit({"type": "progress", "progress": 0.55, "message": f"Synthesizing {len(texts)} lines together"})
+    prompt = tts.create_voice_clone_prompt(**reference)
+    _seed_everything(recipe.get("seed"))
+    wavs, sr = tts.generate_voice_clone(
+        text=texts,
+        language=[language] * len(texts),
+        voice_clone_prompt=list(prompt) * len(texts),
+        # 束の中のいちばん長い行に合わせる。暴走した行が束全体を引き延ばさないよう、
+        # 上限は行の長さから決める（max_new_tokens_for）。
+        max_new_tokens=max(max_new_tokens_for(text) for text in texts),
+    )
+    for index, (item, wav) in enumerate(zip(items, wavs)):
+        work = Path(item["work_dir"])
+        work.mkdir(parents=True, exist_ok=True)
+        output = work / "output.wav"
+        array = np.asarray(wav)
+        sf.write(output, array, sr)
+        _emit({
+            "type": "result",
+            "index": index,
+            "engine_id": "tts.qwen3",
+            "engine_version": "0.1.1",
+            "model_id": model_id,
+            "model_license_id": "Apache-2.0",
+            "output_path": str(output),
+            "payload": {
+                "language": content_language,
+                "voice_mode": "clone",
+                "voice_id": voice.get("id"),
+                "speaker": voice.get("name"),
+                "filename": "speech.wav",
+                "warm_model_cache": False,
+                "seed": recipe.get("seed"),
+                "segments": [{"start": 0, "end": len(array)}],
+                "sample_rate": sr,
+                "batched_with": len(items),
+            },
+        })
+
+
 def handle(payload: dict) -> None:
     import soundfile as sf
 
@@ -183,42 +298,13 @@ def handle(payload: dict) -> None:
     if source_type == "clone":
         if not voice.get("rights_confirmed"):
             raise ValueError("voice clone profile has no rights confirmation")
-        model_id = (
-            requested_model
-            or recipe.get("model_id")
-            or os.environ.get(
-                "SONICFORGE_QWEN_TTS_CLONE_MODEL",
-                "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
-            )
-        )
-        # 感情ごとの見本を持っているなら、指定に近いものを選ぶ。持っていなければ
-        # 従来どおり単一の参照を使う。
-        references = recipe.get("references")
-        ref_audio = recipe.get("reference_audio") or inp.get("_internal_reference_audio")
-        ref_text = recipe.get("reference_text") or inp.get("reference_text")
-        if isinstance(references, dict) and references:
-            chosen = str(inp.get("_internal_emotion_label") or "")
-            picked = references.get(chosen) or references.get("neutral")
-            if picked is None:
-                picked = next(iter(references.values()))
-            ref_audio = picked.get("audio") or ref_audio
-            ref_text = picked.get("text") or ref_text
-        if not ref_audio:
-            raise ValueError("voice clone requires a SonicForge-managed reference audio")
+        model_id, reference = _clone_reference(inp, recipe, requested_model)
         tts = _model(model_id)
         _emit({"type": "progress", "progress": 0.55, "message": "Synthesizing cloned voice"})
         # clone は instruct を取らない（上流の generate_voice_clone は
         # _build_instruct_text を通らない）。渡すと生成の引数として解釈され、
         # 効かないか落ちる。言い方は参照音声の喋り方と本文の中身が決める。
-        kwargs = {"text": text, "language": language, "ref_audio": ref_audio}
-        if ref_text:
-            kwargs["ref_text"] = str(ref_text)
-        elif recipe.get("x_vector_only_mode", False):
-            kwargs["x_vector_only_mode"] = True
-        else:
-            raise ValueError(
-                "voice clone requires reference_text unless x_vector_only_mode is enabled"
-            )
+        kwargs = {"text": text, "language": language, **reference}
         # 声を作ったときの seed を台詞にも置く。同じ声・同じ台詞なら同じ音が
         # 返るので、作り直しても素材が入れ替わらない。
         # ただし検査に落ちて作り直すとき（`_internal_retry_seed`）は seed を替える。
@@ -406,7 +492,10 @@ def main() -> None:
             payload = json.loads(raw)
             if payload.get("type") == "shutdown":
                 return
-            handle(payload)
+            if isinstance(payload.get("batch"), list):
+                handle_batch(payload["batch"])
+            else:
+                handle(payload)
         except Exception as exc:
             _emit({"type": "error", "message": str(exc)})
 

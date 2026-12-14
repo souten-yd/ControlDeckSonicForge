@@ -313,21 +313,74 @@ export function VoicesPanel({ onUse }: { onUse: () => void }) {
   const loaded = app.use((state) => state.voicesLoaded);
   const expert = useExpert();
   const [error, setError] = useState<unknown>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [bulkFailure, setBulkFailure] = useState<{ deleted: number; failed: number } | null>(null);
+  const chosen = voices.filter((voice) => selected.has(voice.id));
+  const stopSelecting = () => { setSelecting(false); setSelected(new Set()); setBulkFailure(null); };
+  const setChecked = (id: string, checked: boolean) => setSelected((current) => {
+    const next = new Set(current);
+    if (checked) next.add(id);
+    else next.delete(id);
+    return next;
+  });
+  const deleteVoice = async (id: string) => {
+    await api.del(`/voices/${encodeId(id)}`);
+    if (speakForm.get().voiceId === id) speakForm.set({ voiceId: "" });
+    // A failed refresh must not bring a successfully deleted voice back into the visible list.
+    app.set((state) => ({ voices: state.voices.filter((voice) => voice.id !== id) }));
+  };
   const remove = async (voice: Voice) => {
     if (!(await confirmDialog({ title: t("voice.deleteTitle", { name: voice.name }), body: t("voice.deleteBody") }))) return;
+    setError(null);
     try {
-      await api.del(`/voices/${encodeId(voice.id)}`);
-      if (speakForm.get().voiceId === voice.id) speakForm.set({ voiceId: "" });
+      await deleteVoice(voice.id);
       await Promise.all([loadVoices(), loadTts()]);
       toast(t("voice.deleted"));
     } catch (reason) { setError(reason); }
+  };
+  const removeChosen = async () => {
+    if (busy || chosen.length === 0) return;
+    const ids = chosen.map((voice) => voice.id);
+    if (!(await confirmDialog({ title: t("voice.bulkTitle", { n: ids.length }), body: t("voice.bulkBody") }))) return;
+    setBusy(true);
+    setBulkFailure(null);
+    let deleted = 0;
+    try {
+      const failed = new Set<string>();
+      for (const id of ids) {
+        try { await deleteVoice(id); deleted += 1; }
+        catch { failed.add(id); }
+      }
+      await Promise.all([loadVoices(), loadTts()]);
+      if (failed.size > 0) {
+        setSelected(failed);
+        setBulkFailure({ deleted, failed: failed.size });
+      } else {
+        stopSelecting();
+        toast(t("voice.bulkDeleted", { n: deleted }));
+      }
+    } finally { setBusy(false); }
   };
   const use = (voice: Voice) => { speakForm.set({ voiceId: voice.id }); onUse(); };
   return (
     <Stack gap={5}>
       <SetupGate capability="speech.tts.synthesize" />
       <Section title={t("voice.title")} hint={t("voice.hint")}
-        action={<Button variant="primary" icon="plus" size="sm" data-new-voice onClick={() => openVoiceSheet()}>{t("voice.new")}</Button>}>
+        action={<Row wrap>
+          {(selecting || voices.length > 0) && <Button size="sm" aria-pressed={selecting} disabled={busy} data-voice-select
+            onClick={() => { setError(null); if (selecting) stopSelecting(); else setSelecting(true); }}>
+            {selecting ? t("voice.cancelSelection") : t("fk.select")}
+          </Button>}
+          <Button variant="primary" icon="plus" size="sm" data-new-voice disabled={selecting} onClick={() => openVoiceSheet()}>{t("voice.new")}</Button>
+        </Row>}>
+        {selecting && <Row wrap justify="end">
+          <Button size="sm" icon="trash" variant="danger" disabled={busy || chosen.length === 0} data-voice-bulk-delete onClick={() => void removeChosen()}>
+            {busy ? t("voice.bulkWorking") : t("voice.bulkAction", { n: chosen.length })}
+          </Button>
+        </Row>}
+        {bulkFailure && <Notice tone="danger">{t("voice.bulkFailure", bulkFailure)}</Notice>}
         {voices.length === 0 ? (
           <EmptyState action={<Button variant="primary" icon="plus" onClick={() => openVoiceSheet()}>{t("voice.new")}</Button>}>
             {loaded ? t("voice.empty") : t("fk.loading")}
@@ -335,12 +388,13 @@ export function VoicesPanel({ onUse }: { onUse: () => void }) {
         ) : (
           <List>
             {voices.map((voice) => (
-              <ListItem key={voice.id} title={voice.name}
+              <ListItem key={voice.id} title={selecting ? <Checkbox checked={selected.has(voice.id)} disabled={busy}
+                onChange={(checked) => setChecked(voice.id, checked)}><span style={{ overflowWrap: "anywhere" }}>{voice.name}</span></Checkbox> : voice.name}
                 sub={<>
                   {t(`voice.kind.${voice.source_type}`)} · {(voice.languages || []).map((id) => (id === "ja" || id === "en" ? t(`language.${id}`) : id)).join(" / ")}
                   {expert && voice.engine_id ? ` · ${voice.engine_id === GPT_SOVITS_ENGINE ? "GPT-SoVITS" : voice.engine_id === IRODORI_ENGINE ? "Irodori" : "Qwen3-TTS"}` : ""}
                 </>}
-                side={<>
+                side={selecting ? undefined : <>
                   <Button size="sm" icon="speak" data-use-voice={voice.id} onClick={() => use(voice)}>{t("voice.use")}</Button>
                   <MenuButton label={t("fk.more")} items={[{ id: "delete", label: t("fk.delete"), icon: "trash", tone: "danger", onSelect: () => void remove(voice) }]} />
                 </>} />

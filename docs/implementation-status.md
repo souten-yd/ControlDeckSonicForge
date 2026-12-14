@@ -4,6 +4,12 @@ Last updated: 2026-09-05
 
 This file separates **code availability** from **executed evidence**. `IMPLEMENTED` means the path exists on `impl/full-platform-baseline`; it does not mean real models, AMD/ROCm, existing M5 hardware/client, browser E2E or the current full test suite have passed. Anything not actually executed remains `NOT TESTED`.
 
+## Saved voices: multi-select deletion (2026-12-14)
+
+- Create → Voices now has a Select button next to New voice. The user can select saved voice settings by name, cancel, or confirm deletion of exactly the selected count. Existing generated audio is retained. The existing individual voice deletion route handles each selection; after a partial failure the failed selections can be retried without repeating successful deletions.
+- PASS: `./sf.sh ui-build`, `./sf.sh ui-check`, and `scripts/ui_e2e.mjs --only voices` against an isolated fake-worker SonicForge instance (48 checks; 1280px and 320px, Japanese and English, light and dark). Synthetic fixture checks included keyboard selection, cancel/escape without deletion, a simulated per-voice API failure followed by retry, actual persistence of deletion, and retention of the unselected voice.
+- NOT TESTED: signed release, production, embedded Host, and real speech engines. No production data was used or changed.
+
 ## v0.6.2 installed managed-state recovery acceptance (2026-09-05)
 
 - Release PR #34 passed manual batched validation run `33955427519` at exact head

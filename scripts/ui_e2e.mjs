@@ -21,7 +21,7 @@ const arg = (name, fallback = "") => { const index = process.argv.indexOf(`--${n
 const base = arg("base", "http://127.0.0.1:19140/");
 const out = arg("out", join(root, "ui-e2e-shots"));
 const hostPage = arg("host");
-const only = arg("only"); // main / waits / matrix / host のどれか 1 つだけ走らせる（作業中の確認用）
+const only = arg("only"); // main / waits / matrix / host / voices のどれか 1 つだけ走らせる（作業中の確認用）
 const run = (name) => !only || only === name;
 mkdirSync(out, { recursive: true });
 
@@ -39,7 +39,7 @@ const WAV = join(out, "fixture.wav");
   writeFileSync(WAV, buffer);
 }
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: arg("executable") || undefined });
 
 async function open({ width, height, scheme, locale, url = base }) {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, locale: locale === "en" ? "en-US" : "ja-JP" });
@@ -406,6 +406,73 @@ if (hostPage && run("host")) {
   await outer.screenshot({ path: join(out, "73-ControlDeckの中-会話.png") });
   await page.click("[data-fk-expert]");
   await context.close();
+  await api("/ui/preferences", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ expert: false, purpose: "speak", locale: "" }) });
+}
+
+/* ── 保存した声: fixture だけを実際の音声設定 API で削除する ────────────────── */
+if (run("voices")) {
+  for (const [width, height, scheme, locale] of [
+    [1280, 860, "light", "ja"], [320, 700, "dark", "ja"],
+    [1280, 860, "dark", "en"], [320, 700, "light", "en"],
+  ]) {
+    const tag = `voices-${width}-${scheme}-${locale}`;
+    const { context, page, errors } = await open({ width, height, scheme, locale });
+    const names = ["First", "Second", "Keep"].map((name) => `${tag} ${name}`);
+    const [first, second, keep] = await Promise.all(names.map((name) => api("/voices", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, source_type: "built-in", languages: ["ja"] }),
+    })));
+    if (![first, second, keep].every((voice) => voice.id)) throw new Error("could not create isolated voice fixtures");
+    let rejectSecond = true;
+    const attempted = [];
+    await page.route("**/addon/v1/voices/**", async (route) => {
+      if (route.request().method() !== "DELETE") return route.continue();
+      const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").pop());
+      if (![first.id, second.id, keep.id].includes(id)) return route.abort();
+      attempted.push(id);
+      if (id === second.id && rejectSecond) return route.fulfill({ status: 500, json: { detail: "test fixture deletion failed" } });
+      return route.continue();
+    });
+    await page.reload({ waitUntil: "networkidle" });
+    await purpose(page, "voices");
+    await page.waitForSelector("[data-voice-select]");
+    const select = page.locator("[data-voice-select]");
+    const deleteSelected = page.locator("[data-voice-bulk-delete]");
+    const checkVoice = (voice) => page.getByRole("checkbox", { name: voice.name, exact: true });
+    const firstSpeak = page.locator(`[data-use-voice="${first.id}"]`);
+    check(`${tag}: usual row actions visible`, await firstSpeak.isVisible());
+    await select.click();
+    check(`${tag}: no selection, no deletion`, await deleteSelected.isDisabled());
+    await checkVoice(first).focus();
+    await page.keyboard.press("Space");
+    check(`${tag}: keyboard checkbox selection`, await checkVoice(first).isChecked());
+    await select.click();
+    check(`${tag}: cancel selection restores normal view`, await firstSpeak.isVisible() && !(await deleteSelected.isVisible()));
+    await select.click();
+    check(`${tag}: cancel cleared previous selection`, !(await checkVoice(first).isChecked()));
+    await checkVoice(first).check();
+    await checkVoice(second).check();
+    check(`${tag}: selected count`, /2/.test(await deleteSelected.innerText()));
+    await fits(page, `${tag} selections`);
+    await deleteSelected.click();
+    await page.waitForSelector("dialog[open] [data-fk-confirm]");
+    const confirmTitle = await page.locator("dialog[open] h2").innerText();
+    check(`${tag}: confirmation names the selected count`, /2/.test(confirmTitle));
+    await page.keyboard.press("Escape");
+    check(`${tag}: dismissing confirmation deletes nothing`, attempted.length === 0 && await checkVoice(first).isChecked());
+    await deleteSelected.click();
+    await page.click("[data-fk-confirm]");
+    await page.waitForSelector(".fk-notice[data-tone='danger']");
+    check(`${tag}: failed subset stays selected; no false success`, await checkVoice(second).isChecked() && await checkVoice(first).count() === 0 && await page.locator(".fk-toast").count() === 0);
+    rejectSecond = false;
+    await deleteSelected.click();
+    await page.click("[data-fk-confirm]");
+    await page.waitForFunction(() => !document.querySelector("[data-voice-bulk-delete]"));
+    const actual = (await api("/voices")).voices.map((voice) => voice.id);
+    check(`${tag}: persisted deletion, unselected voice remains`, attempted.length === 3 && !actual.includes(first.id) && !actual.includes(second.id) && actual.includes(keep.id));
+    check(`${tag}: no browser errors`, errors.length === 0, errors.join(" | "));
+    await fetch(new URL(`addon/v1/voices/${encodeURIComponent(keep.id)}`, base), { method: "DELETE" });
+    await context.close();
+  }
   await api("/ui/preferences", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ expert: false, purpose: "speak", locale: "" }) });
 }
 

@@ -53,7 +53,19 @@ def test_embedded_frontend_routes(env):
         assert "safe-area-inset-bottom" in styles.text and _compact("--fk-control:44px") in _compact(styles.text)
         assert c.get('/app.js').status_code==200 and c.get('/app.css').status_code==200
 
-def test_tts_engine_preference_and_gpt_sample_voice_are_persistent(env, monkeypatch):
+def _upload_reference(c):
+    audio=io.BytesIO()
+    with wave.open(audio, 'wb') as wav:
+        wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(16000)
+        wav.writeframes(b'\0\0' * 16000)
+    response=c.post('/addon/v1/uploads', files={
+        'file': ('sample.wav', audio.getvalue(), 'audio/wav'),
+    })
+    assert response.status_code == 200, response.text
+    return response.json()['upload_id']
+
+
+def test_irodori_clone_retains_authorized_audio_without_transcript(env, monkeypatch):
     from sonicforge import uploads
 
     async def copy_normalised(source, target):
@@ -62,87 +74,35 @@ def test_tts_engine_preference_and_gpt_sample_voice_are_persistent(env, monkeypa
     monkeypatch.setattr(uploads, '_normalise', copy_normalised)
     m=load_app()
     with TestClient(m.app) as c:
-        assert c.get('/addon/v1/tts/preferences').json() == {
-            'engine_id': 'tts.qwen3',
-            'gpt_sovits_model_id': 'lj1995/GPT-SoVITS',
-            'gpt_sovits_voice_id': None,
-        }
-        changed=c.put('/addon/v1/tts/preferences', json={
-            'engine_id': 'tts.gpt-sovits',
-            'gpt_sovits_model_id': 'lj1995/GPT-SoVITS',
-        })
-        assert changed.status_code == 200
-        assert c.get('/addon/v1/tts/preferences').json()['engine_id'] == 'tts.gpt-sovits'
-
-        audio=io.BytesIO()
-        with wave.open(audio, 'wb') as wav:
-            wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(16000)
-            wav.writeframes(b'\0\0' * 16000)
-        uploaded=c.post('/addon/v1/uploads', files={
-            'file': ('sample.wav', audio.getvalue(), 'audio/wav'),
-        })
-        assert uploaded.status_code == 200
+        upload=_upload_reference(c)
         voice=c.post('/addon/v1/voices', json={
-            'name': 'GPT sample',
-            'source_type': 'clone',
-            'languages': ['ja'],
-            'engine_id': 'tts.gpt-sovits',
-            'recipe': {
-                'reference_upload': uploaded.json()['upload_id'],
-                'reference_text': '参照音声です。',
-            },
+            'name': 'Irodori sample', 'source_type': 'clone',
+            'languages': ['ja'], 'recipe': {'reference_upload': upload},
             'rights_confirmed': True,
         })
-        assert voice.status_code == 200
-        assert voice.json()['engine_id'] == 'tts.gpt-sovits'
-        assert voice.json()['recipe']['reference_audio'].startswith('voices/')
-        voice_id=voice.json()['id']
-        selected=c.put('/addon/v1/tts/preferences', json={
-            'engine_id': 'tts.gpt-sovits',
-            'gpt_sovits_model_id': 'lj1995/GPT-SoVITS',
-            'gpt_sovits_voice_id': voice_id,
-        })
-        assert selected.status_code == 200
-        assert selected.json()['gpt_sovits_voice_id'] == voice_id
-        routed=m.base.jobs._apply_tts_preferences({
-            'task': 'speech.tts.synthesize', 'input': {'text': 'こんにちは'},
-            'routing': {'engine': None, 'model': None, 'device': 'auto'},
-        })
-        assert routed['input']['voice_id'] == voice_id
-        assert c.delete(f"/addon/v1/voices/{voice.json()['id']}").status_code == 200
-        assert c.get('/addon/v1/tts/preferences').json()['gpt_sovits_voice_id'] is None
+        assert voice.status_code == 200, voice.text
+        item=voice.json()
+        assert item['engine_id'] == item['playback_engine'] == 'tts.irodori'
+        assert item['tts_available'] and item['rights_confirmed']
+        assert item['recipe']['reference_audio'].startswith('voices/')
+        reference=env/'data'/item['recipe']['reference_audio']
+        assert reference.is_file()
+        again=c.get('/addon/v1/voices').json()['voices']
+        assert again == [item] and reference.is_file()
+        assert c.delete(f"/addon/v1/voices/{item['id']}").status_code == 200
+        assert c.get('/addon/v1/voices').json()['voices'] == []
+        assert not reference.exists()
 
-
-
-def test_managed_gpt_sample_install_is_consent_gated_and_persistent(env, monkeypatch):
-    from sonicforge import tts_samples, uploads
-
-    async def copy_normalised(source, target):
-        shutil.copyfile(source, target)
-
-    audio=io.BytesIO()
-    with wave.open(audio, 'wb') as wav:
-        wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(16000)
-        wav.writeframes(b'\0\0' * 16000 * 4)
-    monkeypatch.setattr(uploads, '_normalise', copy_normalised)
-    monkeypatch.setattr(tts_samples, '_download_zundamon', audio.getvalue)
+def test_retired_managed_sample_is_not_listed_or_installable(env):
     m=load_app()
     with TestClient(m.app) as c:
-        catalog=c.get('/addon/v1/tts/samples')
-        assert catalog.status_code == 200
-        assert {item['id'] for item in catalog.json()['samples']} == {
-            'amitaro-ita-yofukashi', 'zundamon-reference',
-        }
-        denied=c.post('/addon/v1/tts/samples/zundamon-reference/install', json={'accepted_terms': False})
-        assert denied.status_code == 400
-        installed=c.post('/addon/v1/tts/samples/zundamon-reference/install', json={'accepted_terms': True})
-        assert installed.status_code == 200
-        assert installed.json()['name'] == 'ずんだもん'
-        prefs=c.get('/addon/v1/tts/preferences').json()
-        assert prefs['engine_id'] == 'tts.gpt-sovits'
-        assert prefs['gpt_sovits_voice_id'] == installed.json()['id']
-        repeated=c.post('/addon/v1/tts/samples/zundamon-reference/install', json={'accepted_terms': True})
-        assert repeated.json()['id'] == installed.json()['id']
+        assert c.get('/addon/v1/tts/samples').json() == {'samples': []}
+        for consent in (False, True):
+            reply=c.post('/addon/v1/tts/samples/zundamon-reference/install',
+                         json={'accepted_terms': consent})
+            assert reply.status_code == 410, reply.text
+            assert reply.json()['detail']['code'] == 'retired_tts_engine'
+        assert c.get('/addon/v1/voices').json()['voices'] == []
 
 def test_models_are_offered_by_name_not_typed_from_memory(env):
     """使えるモデルが、作るものごとに名前で並ぶこと。
@@ -157,10 +117,13 @@ def test_models_are_offered_by_name_not_typed_from_memory(env):
         assert 'kotoba-tech/kotoba-whisper-v2.0' in [
             x['id'] for x in by_task['speech.asr.transcribe']['models']]
         assert by_task['speech.asr.transcribe']['engine'] == 'asr.whisper'
-        assert [item['id'] for item in by_task['speech.tts.synthesize']['engines']] == [
-            'tts.qwen3', 'tts.gpt-sovits', 'tts.irodori']
-        assert by_task['speech.tts.synthesize']['engines'][1]['models'][0]['id'] == \
-            'lj1995/GPT-SoVITS'
+        tts=by_task['speech.tts.synthesize']
+        assert tts['engine'] == 'tts.irodori' and tts['component'] == 'tts-irodori'
+        assert all('Irodori-TTS' in model['id'] for model in tts['models'])
+        assert 'tts.qwen3' not in str(doc) and 'tts.gpt-sovits' not in str(doc)
+        features={item['id']: item['features'] for item in c.get('/addon/v1/capabilities').json()['capabilities']}
+        assert features['speech.tts.synthesize']['languages'] == ['ja']
+        assert features['speech.asr.transcribe']['languages'] == ['ja', 'en']
         assert by_task['music.generate']['engine'] == 'music.acemusic-v1-flash'
 
 def test_fake_generation_persists_asset(env):
@@ -298,7 +261,7 @@ def test_voice_rights_gate(env):
     m=load_app()
     with TestClient(m.app) as c:
         r=c.post('/addon/v1/voices',json={"name":"clone","source_type":"clone","languages":["ja"],"engine_id":None,"recipe":{},"rights_confirmed":False})
-        assert r.status_code==400
+        assert r.status_code==422 and r.json()['detail']['code']=='voice_rights_confirmation_required'
 
 def test_localization_batch(env):
     m=load_app()
@@ -498,20 +461,11 @@ def test_assets_are_paged_and_filtered_on_the_server(env):
         assert c.get('/addon/v1/assets?before=not-a-time').status_code == 422
 
 
-def test_gpt_sovits_provisioning_fetches_the_english_g2p_resources(env):
-    """英語の読み付けは g2p_en を通り、そこが NLTK の品詞タグと発音辞書を要る。
-    pip では入らないので、整備の時点で揃えないと日本語だけ通って英語が
-    worker_failed で落ちる（実機で起きた）。"""
+def test_retired_gpt_english_provisioning_does_not_return_runtime(env):
     from sonicforge import setup as setup_module
     from sonicforge.config import load_settings
 
-    specs=setup_module.runtime_specs(load_settings(),"speech-essentials",["gpt-sovits"])
-    if not specs:  # ROCm の無い機械では gpt-sovits の spec 自体が立たない
-        return
-    spec=specs[0]
-    assert spec.runtime_id=="speech-gpt-sovits-rocm",spec
-    assert "averaged_perceptron_tagger_eng" in spec.nltk_resources,spec.nltk_resources
-    assert "cmudict" in spec.nltk_resources,spec.nltk_resources
+    assert not setup_module.runtime_specs(load_settings(), "speech-essentials", ["gpt-sovits"])
 
 def test_nltk_resources_land_inside_the_runtime(env,monkeypatch):
     """利用者の home へ書かない。ランタイムを捨てたときに一緒に消える場所へ置く。"""
@@ -525,8 +479,8 @@ def test_nltk_resources_land_inside_the_runtime(env,monkeypatch):
         calls.append(command); return ""
 
     monkeypatch.setattr(setup_module,"_run_process",fake_run)
-    spec=setup_module.RuntimeSpec("x","x",Path("/tmp/req.txt"),1,nltk_resources=("cmudict",))
-    python=Path(env["runtime"] if isinstance(env,dict) and "runtime" in env else "/tmp/sf-runtime")/"bin"/"python"
+    spec=setup_module.RuntimeSpec("x","x",env/"req.txt",1,nltk_resources=("cmudict",))
+    python=env/"runtime"/"bin"/"python"
     python.parent.mkdir(parents=True,exist_ok=True)
     asyncio.get_event_loop_policy().new_event_loop().run_until_complete(
         setup_module._fetch_nltk_resources(python,spec,{})
@@ -712,7 +666,7 @@ def test_a_single_call_does_not_leave_a_transient_engine_loaded(env,monkeypatch)
 
 def test_a_worker_nobody_is_using_is_put_down(monkeypatch):
     """常駐が効くのは「続けて話させる」間だけである。そのあとも抱えていると、
-    31.9GiB のカードでは画像や音楽の枠を削る。実機では GPT-SoVITS が 2.2GB を
+    31.9GiB のカードでは画像や音楽の枠を削る。実機では常駐した音声モデルが GPU を
     抱えたまま、画像生成が GPU を空けられず 21 件連続で落ちた。"""
     import asyncio, time
 
@@ -723,7 +677,7 @@ def test_a_worker_nobody_is_using_is_put_down(monkeypatch):
         returncode = 0
 
     monkeypatch.setattr(workers, "WARM_IDLE_SEC", 60.0)
-    key = ("tts.qwen3", ("python",), "{}")
+    key = ("tts.irodori", ("python",), "{}")
     now = time.monotonic()
     workers._warm[key] = Ended()
     workers._warm_used_at[key] = now
@@ -732,7 +686,7 @@ def test_a_worker_nobody_is_using_is_put_down(monkeypatch):
         assert asyncio.run(workers.retire_idle_workers(now)) == []
         assert key in workers._warm, "使った直後に降ろされた"
         # 誰も使わないまま間が空いたら降ろす。
-        assert asyncio.run(workers.retire_idle_workers(now + 61)) == ["tts.qwen3"]
+        assert asyncio.run(workers.retire_idle_workers(now + 61)) == ["tts.irodori"]
         assert key not in workers._warm
         assert key not in workers._warm_used_at
     finally:
@@ -756,61 +710,38 @@ def test_a_batch_keeps_its_workers_even_while_idle(env,monkeypatch):
 
 # ── キャラクターの声 ────────────────────────────────────────────────────
 #
-# Qwen3-TTS の voice design には再現性の保証も seed も無い。同じ注文文で呼び
-# 直しても同じ声が出るとは限らないので、台詞ごとに design を呼ぶ作りにすると
-# キャラが台詞ごとに別人になりうる。注文した声を一度喋らせて見本を掴み、以後は
-# その見本からの複製で回す。identity は見本の波形そのものになる。
+# Irodori のデザイン見本を保存し、以後の複製で使用する。
 
-def test_the_voice_list_shows_what_can_be_chosen(env):
+def test_the_voice_list_shows_irodori_language_and_no_builtin_preset(env):
     m=load_app()
     with TestClient(m.app) as c:
         response=c.post('/addon/v1/agent/voice/list',json={})
         assert response.status_code==200,response.text
         body=response.json()
-        names={item['speaker'] for item in body['built_in_speakers']}
-        # 名前を知らないまま preset を選ばせない。性別と言語も添える。
-        assert {'Ono_Anna','Ryan','Vivian'} <= names
-        assert all({'speaker','language','gender','description'} <= set(item)
-                   for item in body['built_in_speakers'])
-        assert 'ja' in body['languages']
-        # language は母語であって、話せる言語の全部ではない。実測で、英語・中国語
-        # の話者に日本語を読ませても日本語になった。公式話者に日本語の男性が居ない
-        # ので、これを言わないと日本語の男性キャラが立たない。
+        assert body['built_in_speakers'] == []
+        assert body['languages'] == ['ja']
         assert body['built_in_speakers_note']
-        assert '母語' in body['built_in_speakers_note']
 
-def test_a_japanese_male_character_can_be_built_from_a_non_native_speaker(env):
-    """公式話者に日本語の男性は居ない。だが非母語の話者でも日本語を喋る。
-
-    実測で Ryan / Aiden（英語）と Dylan / Uncle_Fu（中国語）に日本語を読ませ、
-    4 人とも日本語になった。この道を塞ぐと、日本語の男性キャラは design に頼る
-    しかなくなり、そちらは感情を指定できない。
-    """
+def test_irodori_still_designs_a_japanese_male_character(env):
     m=load_app()
     with TestClient(m.app) as c:
-        body=c.post('/addon/v1/agent/voice/create',json={
-            'name':'日本語の男','method':'preset','speaker':'Ryan','languages':['ja']}).json()
-        assert body['voice_id']
-        # 感情も効く。preset である限り、母語かどうかは関係しない。
-        assert body['supports_emotion'] is True
+        response=c.post('/addon/v1/agent/voice/create',json={
+            'name':'日本語の男','method':'design','description':'低い声の男性','languages':['ja']})
+        assert response.status_code == 200,response.text
+        body=response.json()
+        assert body['voice_id'] and body['engine'] == 'tts.irodori'
+        assert body['supports_emotion'] and body['tts_available']
 
-def test_a_preset_voice_needs_a_speaker_that_exists(env):
+def test_retired_built_in_voice_creators_are_rejected_without_adding_a_record(env):
     m=load_app()
     with TestClient(m.app) as c:
-        bad=c.post('/addon/v1/agent/voice/create',json={
-            "name":"勇者","method":"preset","speaker":"NotAPerson","languages":["ja"]})
-        assert bad.status_code==422,bad.text
-        assert bad.json()['detail']['code']=='unknown_speaker'
-        ok=c.post('/addon/v1/agent/voice/create',json={
-            "name":"勇者","method":"preset","speaker":"Ono_Anna","languages":["ja"]})
-        assert ok.status_code==200,ok.text
-        body=ok.json()
-        assert body['voice_id'].startswith('voice:')
-        assert body['method']=='preset' and body['speaker']=='Ono_Anna'
-        # preset だけが言い方の指示を受け付ける。
-        assert body['supports_emotion'] is True
-        listed=c.post('/addon/v1/agent/voice/list',json={}).json()['voices']
-        assert body['voice_id'] in {item['voice_id'] for item in listed}
+        reply=c.post('/addon/v1/agent/voice/create',json={
+            'name':'勇者','method':'preset','speaker':'Ono_Anna','languages':['ja']})
+        assert reply.status_code == 410 and reply.json()['detail']['code']=='retired_tts_engine'
+        reply=c.post('/addon/v1/voices',json={
+            'name':'勇者','source_type':'built-in','languages':['ja']})
+        assert reply.status_code == 410 and reply.json()['detail']['code']=='retired_tts_engine'
+        assert c.get('/addon/v1/voices').json()['voices'] == []
 
 def test_cloning_a_person_needs_the_right_to_do_it(env):
     m=load_app()
@@ -821,15 +752,16 @@ def test_cloning_a_person_needs_the_right_to_do_it(env):
         assert response.status_code==422,response.text
         assert response.json()['detail']['code']=='voice_rights_confirmation_required'
 
-def test_cloning_needs_the_transcript_of_the_reference(env):
-    """書き起こしを省くと話者埋め込みだけの複製になり、声質が落ちると公式が書いている。"""
+def test_cloning_still_requires_scoped_audio_when_transcript_is_omitted(env):
     m=load_app()
     with TestClient(m.app) as c:
-        response=c.post('/addon/v1/agent/voice/create',json={
+        missing=c.post('/addon/v1/agent/voice/create',json={
+            "name":"語り手","method":"clone","languages":["ja"],"rights_confirmed":True})
+        assert missing.status_code==422 and missing.json()['detail']['code']=='reference_audio_required'
+        invalid=c.post('/addon/v1/agent/voice/create',json={
             "name":"語り手","method":"clone","languages":["ja"],
             "rights_confirmed":True,"upload_id":"upload:"+"0"*32})
-        assert response.status_code==422,response.text
-        assert response.json()['detail']['code']=='reference_text_required'
+        assert invalid.status_code==400 and invalid.json()['detail']['code']=='invalid_upload'
 
 def test_designing_a_voice_needs_a_description(env):
     m=load_app()
@@ -845,8 +777,7 @@ def test_an_unknown_method_or_language_is_refused(env):
         assert c.post('/addon/v1/agent/voice/create',json={
             "name":"x","method":"summon"}).status_code==422
         assert c.post('/addon/v1/agent/voice/create',json={
-            "name":"x","method":"preset","speaker":"Ryan",
-            "languages":["klingon"]}).status_code==422
+            "name":"x","method":"clone","languages":["klingon"]}).status_code==422
 
 def test_a_designed_voice_is_pinned_to_the_sample_it_produced(env):
     """design を呼び直さない。呼び直した時点で別人になりうる。"""
@@ -976,37 +907,16 @@ def test_a_voice_designed_from_the_screen_is_anchored_too(env):
         assert created.json()['source_type']=='clone'
         assert sorted(recipe['references'])==['anger','joy','neutral','sorrow']
 
-def test_speaking_without_a_voice_still_speaks(env):
-    """声を選んでいないだけで喋れなくならない。
-
-    GPT-SoVITS は複製する声か model pack のどちらかが要る。基本モデルには pack が
-    無いので、画面で engine だけ選んで見本の声を選ばなかったとき、sonic.generate は
-    必ず失敗していた（worker まで進んでから
-    "GPT-SoVITS requires a reusable clone voice or model reference"）。
-
-    頼まれたのは「喋らせること」であって「GPT-SoVITS で喋らせること」ではない。
-    内蔵話者を持つ Qwen3 に回す。
-    """
+def test_speaking_without_a_voice_defaults_to_irodori(env):
     m=load_app()
     with TestClient(m.app) as c:
-        c.put('/addon/v1/tts/preferences', json={
-            'engine_id': 'tts.gpt-sovits', 'gpt_sovits_model_id': 'lj1995/GPT-SoVITS'})
-        assert c.get('/addon/v1/tts/preferences').json()['gpt_sovits_voice_id'] is None
-        from sonicforge import app as module
-        request=module.jobs._apply_tts_preferences({
-            "task": "speech.tts.synthesize",
-            "input": {"text": "こんにちは。"},
+        request=m.base.jobs._apply_tts_preferences({
+            "task":"speech.tts.synthesize", "input":{"text":"こんにちは。"},
         })
-        assert request["routing"]["engine"] == "tts.qwen3"
-        # GPT-SoVITS 向けの model 指定は連れて行かない。
+        assert request["routing"]["engine"] == "tts.irodori"
         assert "model" not in request["routing"]
-        # 声が決まっていれば、これまでどおり GPT-SoVITS が喋る。
-        kept=module.jobs._apply_tts_preferences({
-            "task": "speech.tts.synthesize",
-            "input": {"text": "こんにちは。", "voice_id": "voice:whatever"},
-        })
-        assert kept["routing"]["engine"] == "tts.gpt-sovits"
-
+        response=c.post('/addon/v1/agent/generate',json=request)
+        assert response.status_code == 200 and response.json()['state'] == 'succeeded',response.text
 
 def test_the_generate_contract_says_a_character_needs_a_voice():
     """道具を一覧から選ぶ側にも、声が要ることを伝える。
@@ -1029,67 +939,40 @@ def test_the_generate_contract_says_a_character_needs_a_voice():
         assert "supports_emotion" in text, name
 
 
-def test_the_worker_does_not_hold_every_model_it_ever_loaded():
-    """載せたものを黙って持ち続けない。
+def test_runtime_cannot_route_to_retired_tts_workers(env):
+    from dataclasses import replace
+    import pytest
+    from sonicforge.config import load_settings
+    from sonicforge import workers
 
-    Qwen3-TTS は用途ごとにモデルが分かれている（声を注文する VoiceDesign 1.7B、
-    複製する Base 0.6B、公式話者で読む CustomVoice 0.6B）。上限が無いと、
-    キャラクターの声を作ってから喋らせるだけで 3 つが同時に載ったままになり、
-    worker が idle で降ろされるまで VRAM を握り続ける。GPT-SoVITS 側は 1 つだけ
-    持って載せ替え時に解放しており、ここだけが例外だった。
+    settings=replace(load_settings(),enable_fake_worker=False)
+    root=settings.runtime_dir
+    for runtime in ('speech-rocm','speech-gpt-sovits-rocm','tts-irodori-rocm'):
+        python=root/runtime/'bin/python'
+        python.parent.mkdir(parents=True)
+        python.write_bytes(b'0'*64)
+    assert workers.route(settings,'speech.tts.synthesize','ja')[0] == 'tts.irodori'
+    assert workers.route(settings,'speech.asr.transcribe','en')[0] == 'asr.whisper'
+    for engine in ('tts.qwen3','tts.gpt-sovits'):
+        with pytest.raises(workers.WorkerError, match='Unsupported speech engine'):
+            workers.route(settings,'speech.tts.synthesize','ja',engine)
 
-    降ろすのは最も長く使っていないもの。preset の声と design の声が混ざった
-    batch は 2 つのモデルを交互に使うので、そこで台詞ごとに載せ替えると遅い。
-    """
-    from collections import OrderedDict
-    from worker_packs.qwen_tts.worker import make_room
-
-    freed = []
-    cache = OrderedDict([("design", 1), ("base", 2)])
-    # 上限に達していれば、次を載せる前に最も古いものが降りる。
-    assert make_room(cache, 2, lambda: freed.append(True)) == 1
-    assert list(cache) == ["base"]
-    # 降ろしたときだけ解放を呼ぶ。空きがあるのに毎回呼ばない。
-    assert freed == [True]
-    assert make_room(cache, 2, lambda: freed.append(True)) == 0
-    assert freed == [True]
-    # 使ったものは新しい側へ回る（_model が move_to_end する）ので、直前に使った
-    # ものは残り、長く使っていないほうが降りる。
-    cache = OrderedDict([("base", 1), ("custom", 2)])
-    cache.move_to_end("base")
-    make_room(cache, 2, lambda: None)
-    assert list(cache) == ["base"]
-
-
-def test_a_named_voice_is_spoken_by_the_engine_that_made_it(env):
-    """声を指名したら、その声を作った engine で喋る。
-
-    画面の既定は画面の都合で決まっている。実機では GPT-SoVITS が選ばれていた。
-    そこへ MCP から作った Qwen3 の声を渡すと、既定の engine に回されて
-    「その engine では作れない声だ」と断られていた。声は engine ごとに作り方が
-    違い、別の engine には渡せない。
-    """
+def test_a_named_irodori_voice_pins_its_model_and_legacy_requests_still_route(env):
     m=load_app()
     with TestClient(m.app) as c:
         created=c.post('/addon/v1/agent/voice/create',json={
-            "input":{"name":"別engineの勇者","method":"preset","speaker":"Ryan","languages":["ja"]},
-            "correlation":{"job_id":"host-job"}}).json()
-        c.put('/addon/v1/tts/preferences', json={
-            'engine_id': 'tts.gpt-sovits', 'gpt_sovits_model_id': 'lj1995/GPT-SoVITS'})
-        from sonicforge import app as module
-        request=module.jobs._apply_tts_preferences({
-            "task": "speech.tts.synthesize",
-            "input": {"text": "こんにちは。", "voice_id": created["voice_id"]},
+            "name":"声のモデルを保持する勇者","method":"design","model":"small-v4.1",
+            "description":"低い声の男性","languages":["ja"],
         })
-        assert request["routing"]["engine"] == "tts.qwen3"
-        # 名指しの指定はいちばん強い。声より優先する。
-        named=module.jobs._apply_tts_preferences({
-            "task": "speech.tts.synthesize",
-            "routing": {"engine": "tts.gpt-sovits"},
-            "input": {"text": "こんにちは。", "voice_id": created["voice_id"]},
-        })
-        assert named["routing"]["engine"] == "tts.gpt-sovits"
-
+        assert created.status_code == 200, created.text
+        rid=created.json()["voice_id"]
+        for engine in (None,"tts.qwen3","tts.gpt-sovits"):
+            routed=m.base.jobs._apply_tts_preferences({
+                "task":"speech.tts.synthesize",
+                "routing":{"engine":engine},
+                "input":{"text":"こんにちは。","voice_id":rid},
+            })
+            assert routed["routing"] == {"engine":"tts.irodori","model":"small-v4.1"}
 
 def test_asking_for_an_emotion_nobody_recorded_is_refused(env):
     """持っていない感情を静かに受け流さない。
@@ -1171,7 +1054,7 @@ def test_a_voice_can_be_removed_from_opencode(env):
     m=load_app()
     with TestClient(m.app) as c:
         created=c.post('/addon/v1/agent/voice/create',json={
-            "name":"端役","method":"preset","speaker":"Ryan","languages":["en"]}).json()
+            "name":"端役","method":"design","description":"穏やかな声","languages":["ja"]}).json()
         gone=c.post('/addon/v1/agent/voice/delete',json={"voice_id":created['voice_id']})
         assert gone.status_code==200 and gone.json()['deleted'] is True
         remaining={item['voice_id'] for item in

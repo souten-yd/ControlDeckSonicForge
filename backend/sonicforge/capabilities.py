@@ -33,6 +33,7 @@ def _state(session: Session, component: str) -> str:
 
 def capability_document(session: Session, *, fake_enabled: bool = False) -> dict:
     speech = _state(session, "speech-essentials") == "available" or fake_enabled
+    tts = _state(session, "tts-irodori") == "available" or fake_enabled
     game = _state(session, "game-audio") == "available" or fake_enabled
     # 音楽は ACE Music v1 Flash だけ（component "music"）。
     music = _state(session, "music") == "available" or fake_enabled
@@ -55,14 +56,15 @@ def capability_document(session: Session, *, fake_enabled: bool = False) -> dict
             "components": [
                 {"id":"core","state":"available"},
                 {"id":"speech-essentials","state":"available" if speech else "setup_required"},
+                {"id":"tts-irodori","state":"available" if tts else "setup_required"},
                 {"id":"game-audio","state":"available" if game else "setup_required"},
                 {"id":"music","state":"available" if music else "setup_required"},
             ],
         },
         "capabilities": [
-            entry("speech.tts.synthesize", speech, {"languages":["ja","en"],"streaming":False,"voice_clone":True,"style_control":True}),
+            entry("speech.tts.synthesize", tts, {"languages":["ja"],"streaming":False,"voice_clone":True,"style_control":True}, optional=True),
             entry("speech.asr.transcribe", speech, {"languages":["ja","en"],"timestamps":["segment"],"streaming":False}),
-            entry("speech.localization.batch", speech, {"languages":["ja","en"],"paired_lines":True}),
+            entry("speech.localization.batch", tts, {"languages":["ja"],"paired_lines":True}, optional=True),
             # loop は input.loop で頼む。終わりを始まりへ重ねて渡すので、
             # 繋ぎ目が聞こえない代わりに重ねたぶん短くなる。
             entry("audio.sfx.generate", game, {"variations":True,"loop":True}, optional=True),
@@ -82,30 +84,20 @@ def capability_document(session: Session, *, fake_enabled: bool = False) -> dict
                 "同じ人物が喋り続けるようにするには、先に声を作って voice_id を得る。"
             ),
             "steps": [
-                "sonic.voice.list で、既にある声と公式話者を見る",
+                "sonic.voice.list で、既にある声を見る",
                 "無ければ sonic.voice.create でキャラクターの声を作り、voice_id を受け取る",
                 "sonic.generate.batch の各項目に voice_id と emotion を渡して台詞をまとめて作る",
             ],
             "methods": {
-                "preset": (
-                    "公式の名前つき話者 9 名から選ぶ。言い方を自然文で指定できる。"
-                    "language は母語であって話せる言語の全部ではなく、非母語の話者にも"
-                    "その言語を喋らせられる（日本語の男性など母語話者が居ない場合に使う）。"
-                ),
                 "design": (
                     "声を自然文で注文する。キャラクターごとに違う声が要るならこちら。"
                     "identity は注文文と見本の本文と seed の三つで決まり、三つを揃えれば"
                     "同じ声を作り直せる（三つとも sonic.voice.list に載る）。"
                     "感情は作るときに用意した見本から選ぶ形になる。"
                 ),
-                "clone": "手元の音声から複製する。権利の確認と書き起こしが要る。",
+                "clone": "手元の音声から複製する。権利の確認が必要です。書き起こしは不要です。",
             },
-            "emotion": (
-                "preset の声は input.emotion に自然文を書ける。design と clone の声は"
-                "sonic.voice.list の emotion_choices にある名前から選ぶ。どちらの形かは"
-                "supports_emotion で分かる。台詞の書き方も感情に揃えると最も自然になる"
-                "——見本と台詞が食い違うと抑揚が崩れる。"
-            ),
+            "emotion": "保存した感情別の見本は emotion_choices から選べます。",
             "constraints": [
                 "声の感情の見本は作るときに決まる。あとから足せないので、足すには作り直す",
                 "design は声を作るときに一度だけ呼ぶ。呼び直すと別人になるので、以後は複製で喋る",

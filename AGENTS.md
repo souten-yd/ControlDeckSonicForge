@@ -85,7 +85,7 @@ Rules:
 - runtime sharing is allowed only inside SonicForge when fingerprint compatibility is proven;
 - `doctor` is read-only;
 - provisioning is idempotent/resumable and builds into staging before atomic activation;
-- default first setup is `speech-essentials` (Japanese + English TTS/ASR);
+- default first setup is `speech-essentials` (Japanese + English Whisper ASR; adds Japanese Irodori-TTS on ROCm);
 - Game Audio and Music are optional contextual one-click packs;
 - do not silently invoke sudo, modify drivers/kernel, or accept third-party terms;
 - failed setup leaves the last known-good runtime usable;
@@ -123,7 +123,7 @@ asset.pack.*
 
 Japanese and English are first-class product languages. `ui_locale`, `content_language`, and voice language metadata are separate concepts.
 
-GPT-SoVITS and Style-Bert-VITS2 are TTS/voice engines, not ASR engines.
+Irodori-TTS is the active Japanese-only speech synthesis engine; Whisper ASR remains Japanese and English. See `docs/22-irodori-only-speech.md` for retirement compatibility and storage maintenance.
 
 Do not force the same ASR model for Japanese and English. Route by measured language/task quality.
 
@@ -159,7 +159,7 @@ Rules:
   (`ExpertOnly`), and anything hidden is named by `ExpertHint` so it never looks removed;
 - attention marks (setup required, failures) are always visible, Expert or not;
 - one concept, one place: a "voice" is one list whatever made it (built-in / described / cloned / published sample);
-  GPT-SoVITS model packs live under Voices in Expert, not in Settings;
+  retired voice entries are retained and identified if no compatible Irodori reference can be used;
 - no always-visible model or engine picker; recommended quality is the default; model choice is routing policy;
 - Expert must reach every public capability through named choices (chips, selects, presets), not raw knobs;
 - a hidden Expert value is not applied — what is not on screen does not change the request;

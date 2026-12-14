@@ -96,7 +96,7 @@ def test_request_validation_rejects_bad_options():
 def _result(path: Path, seed: int) -> WorkerResult:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"RIFF")
-    return WorkerResult("tts.qwen3", None, None, None, None, path, {"seed": seed})
+    return WorkerResult("tts.irodori", None, None, None, None, path, {"seed": seed})
 
 
 def _manager(settings):
@@ -266,18 +266,13 @@ def test_reference_texts_come_from_the_voice():
     assert speech_check.reference_texts(request) == ["見本", "やった"]
 
 
-def test_qwen_generation_is_capped_by_text_length():
-    """止まらない読み上げを上流の既定（8192 token・約 680 秒）まで喋らせない。
+def test_irodori_synthetic_japanese_request_uses_bounded_quality_steps():
+    """読み上げは認識済みの段数だけ使い、外部から任意回数を設定しない。"""
+    from worker_packs.irodori_tts import worker
 
-    根拠: 2026-12-07 の実測で 24 字の台詞が 423 秒・23 字が 655 秒になり、1 行 800〜1100 秒かかった。
-    """
-    spec = importlib.util.spec_from_file_location("qwen_worker", ROOT / "worker_packs/qwen_tts/worker.py")
-    worker = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(worker)
-    assert worker.max_new_tokens_for("読め。") == 15 * 12
-    assert worker.max_new_tokens_for("あ" * 60) == 60 * 12
-    source = (ROOT / "worker_packs/qwen_tts/worker.py").read_text(encoding="utf-8")
-    assert source.count("max_new_tokens_for(text)") == 2  # 声の複製と既定の声の両方
+    assert set(worker.STEPS) == {"fast", "balanced", "quality"}
+    assert all(isinstance(count, int) and 0 < count <= 100 for count in worker.STEPS.values())
+    assert worker.STEPS["fast"] <= worker.STEPS["balanced"] <= worker.STEPS["quality"]
 
 
 def test_leaked_head_is_trimmed_instead_of_regenerated(env, monkeypatch, tmp_path):

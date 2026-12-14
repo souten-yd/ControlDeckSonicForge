@@ -414,7 +414,8 @@ def test_recording_goes_through_the_host_inside_control_deck():
 def test_pipeline_ai_instruction_reaches_the_runtime():
     """パイプラインの自由文の指示が、runtime が読むキー（system_prompt）で届くこと。"""
     pipeline = _read("src/pipeline.tsx")
-    assert "system_prompt: stage.instruction" in pipeline and "parameters.instruction" not in pipeline
+    assert "stage.instruction.trim()" in pipeline and "system_prompt: instruction" in pipeline
+    assert "parameters.instruction" not in pipeline
     from sonicforge import pipeline_runtime
     assert 'stage.parameters.get("system_prompt")' in Path(pipeline_runtime.__file__).read_text(encoding="utf-8")
 
@@ -465,8 +466,10 @@ def test_every_public_capability_is_reachable_from_the_screen():
     """画面から到達できる先が、公開 API の機能を取りこぼしていないこと。"""
     sources = _sources()
     for path in ("/pipelines/compile", '"/pipelines"', "/delivery/audio/profiles", "/devices/pairings", "/meetings", "/setup/plan",
-                 '"/voices"', "/localization/batches", "/tts/samples/", "/tts/models/upload", "/tts/preferences", "/setup/credentials", "/assets/delete"):
+                 '"/voices"', "/localization/batches", "/setup/credentials", "/assets/delete"):
         assert path in sources, path
+    for retired in ("/tts/samples/", "/tts/models/upload", "/tts/preferences"):
+        assert retired not in sources, retired
     for task in ("speech.tts.synthesize", "speech.asr.transcribe", "audio.sfx.generate", "audio.ambience.generate", "music.generate", "speech.localization.batch"):
         assert task in sources, task
 
@@ -486,27 +489,23 @@ def test_lists_do_not_fetch_audio_until_play_is_pressed():
     assert "<audio" not in _read("src/batch.tsx")
 
 
-def test_new_engines_are_selectable_and_sent_only_when_chosen():
-    """MOSS（効果音）と Irodori（読み上げ）を画面で選べ、選んだときだけ routing.engine に入ること。
-
-    既定（Stable Audio / Qwen3）は変えない。Irodori は日本語専用で、言い方は input.emotion に
-    日本語の自然文で送る（英語 preset の input.style は効かない）。MOSS は 0.5〜30 秒で、
-    判定は game-audio ではなく sfx-moss の部品で行う。
-    """
+def test_irodori_is_default_and_moss_is_selected_explicitly():
+    """Irodori を標準の読み上げにし、MOSS は選んだ場合だけ使う。"""
     constants = _read("src/constants.ts")
     forms = _read("src/forms.tsx")
     messages = _read("src/messages.ts")
     assert 'IRODORI_ENGINE = "tts.irodori"' in constants and 'MOSS_SFX_ENGINE = "audio.moss-sfx"' in constants
     assert "MOSS_MIN_SEC = 0.5" in constants and "MOSS_MAX_SEC = 30" in constants
-    for component in ("sfx-moss", "tts-irodori"):
-        assert f'{{ id: "{component}", profile: "{component}", expert: true }}' in constants
+    assert '{ id: "sfx-moss", profile: "sfx-moss", expert: true }' in constants
+    assert '{ id: "tts-irodori", profile: "tts-irodori" }' in constants
     assert '"hq-audio"' in constants
-    # 既定では engine を送らない（null のまま）。選んだときだけ入る。
-    assert "moss ? MOSS_SFX_ENGINE : null" in forms and "irodori ? IRODORI_ENGINE : null" in forms
-    assert "input.emotion = instruction" in forms and 'content_language: irodori ? "ja"' in forms
+    assert "moss ? MOSS_SFX_ENGINE : null" in forms
+    assert "commonParts(expert ? form.common : defaultCommon(), IRODORI_ENGINE)" in forms
+    assert "input.emotion = instruction" in forms and 'content_language: "ja"' in forms
     assert 'useGated(kind.task, moss ? MOSS_SFX_COMPONENT : undefined)' in forms
-    # 日英の文言が両方にあること（ja と en の 2 回ずつ）。
-    for key in ("component.sfx-moss", "component.tts-irodori", "engine.irodori", "sfx.engine", "speak.emotion",
+    assert "tts.qwen3" not in constants and "tts.gpt-sovits" not in constants
+    # 日英の文言は読み上げ言語とは別に維持する。
+    for key in ("component.sfx-moss", "component.tts-irodori", "speak.irodoriOnly", "sfx.engine", "speak.emotion",
                 "model.OpenMOSS-Team/MOSS-SoundEffect-v2.0", "model.Aratako/Irodori-TTS-v4.1-Small", "setup.profile.hq-audio"):
         assert messages.count(f'"{key}"') == 2, key
 
@@ -526,19 +525,20 @@ def test_irodori_can_be_installed_from_where_it_is_chosen_and_used_two_ways():
     assert 'data-install={component}' in shared and 'startSetup("apply"' in shared
     assert 'item.task === "system.setup"' in shared and "JobCard" in shared
     assert 'component === "tts-irodori"' in shared
-    # 読み上げ: 未準備でも選べ（無効にしない）、選ぶと準備の案内が出て送信は止まる
-    assert "disabled: !irodoriInstalled" not in forms
-    assert 'useGated("speech.tts.synthesize", irodori ? IRODORI_COMPONENT : undefined)' in forms
-    assert "component={irodori ? IRODORI_COMPONENT : undefined}" in forms
-    # (b) 見本の音: 選んだ Irodori のときだけ upload_id を送る
+    # 読み上げも声づくりも、準備していない場合は誘導を出して送信を止める。
+    for feature in (forms, voices):
+        assert 'useGated("speech.tts.synthesize")' in feature
+        assert '<SetupGate capability="speech.tts.synthesize" />' in feature
+    assert "disabled={gated}" in forms and "disabled={saving || gated}" in voices
     assert "input.upload_id = reference.uploadId" in forms
-    # (a') 声づくり: 説明文から作る声と複製の声に Irodori を選べる（日本語専用）
-    assert "engine_id: useIrodori ? IRODORI_ENGINE : null" in voices
-    assert 'languages: useIrodori ? ["ja"] : languages' in voices
+    assert 'languages: ["ja"], engine_id: IRODORI_ENGINE' in voices
+    assert 'type VoiceMethod = "design" | "clone"' in voices
+    assert "recipe.reference_upload = reference.uploadId" in voices
+    assert "isSpeakableVoice" in voices and "data-voice-bulk-delete" in voices
     # 成果物（コミットする app.js）にも入っていること
     assert "data-install" in built and "upload_id" in built
     messages = _read("src/messages.ts")
-    for key in ("gate.install", "speak.irodoriReference", "voice.designEngineHint",
+    for key in ("gate.install", "speak.irodoriReference", "speak.irodoriOnly",
                 "model.Aratako/Irodori-TTS-600M-v3-VoiceDesign"):
         assert messages.count(f'"{key}"') == 2, key
 

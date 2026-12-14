@@ -14,7 +14,7 @@ from .host.client import HostApiError
 from .jobs import HostedExecution, JobManager
 from .live_chunking import SpeakableTextChunker
 from .live_host_session import LiveHostSession
-from .live_workers import LiveWorkerPool
+from .live_workers import LiveWorkerPool, UNSUPPORTED_TTS_LANGUAGE, can_speak_japanese
 from .pipeline_runtime import PipelineRuntime, PipelineValue
 from .pipeline_schema import LiveSessionCreate, PipelineStage, compile_pipeline
 from .spool import AudioSpoolManager
@@ -301,6 +301,14 @@ class LiveTurnRunner:
                     raise
         return content.strip()
 
+    def _can_speak(self, session: LiveSessionCreate, stage: PipelineStage, text: str | None) -> bool:
+        # Keep explicit fake fixtures working without a GPU. Real conversations
+        # keep the full text even when it cannot be spoken by Irodori.
+        if stage.routing.engine == "fake" or getattr(getattr(self.jobs, "settings", None), "enable_fake_worker", False):
+            return True
+        language = session.target_language if session.preset == "simultaneous-translation" else stage.language
+        return can_speak_japanese(text, language)
+
     async def _stream_ai_to_tts(
         self,
         job_id: str,
@@ -313,7 +321,7 @@ class LiveTurnRunner:
         emit: LiveEvent,
         emit_audio: LiveAudio,
         timing: LiveTurnTiming | None = None,
-    ) -> tuple[str, WorkerResult, dict[str, Any], Path | None]:
+    ) -> tuple[str, WorkerResult | None, dict[str, Any] | None, Path | None]:
         identity = await self.host_session.identity()
         if identity is None:
             raise WorkerError("ControlDeck Host AI is required for streaming voice")
@@ -329,6 +337,9 @@ class LiveTurnRunner:
             await emit(
                 {"type": "turn.response_text", "job_id": job_id, "text": text}
             )
+            if not self._can_speak(session, tts_stage, text):
+                await emit({"type": "turn.speech.skipped", "job_id": job_id, "reason": UNSUPPORTED_TTS_LANGUAGE})
+                return text, None, None, None
             request = self.runtime._worker_request(
                 tts_stage, PipelineValue(kind="text", text=text)
             )
@@ -364,6 +375,9 @@ class LiveTurnRunner:
                 chunk = await queue.get()
                 if chunk is None:
                     return
+                if not self._can_speak(session, tts_stage, chunk):
+                    await emit({"type": "turn.speech.skipped", "job_id": job_id, "reason": UNSUPPORTED_TTS_LANGUAGE})
+                    continue
                 await emit(
                     {
                         "type": "turn.speech.chunk.started",
@@ -462,9 +476,9 @@ class LiveTurnRunner:
                 stream_error = exc
         if stream_error is not None:
             raise stream_error
-        if not generated:
-            raise WorkerError("streaming LLM produced no speakable TTS chunks")
         response_text = "".join(text_parts).strip()
+        if not response_text:
+            raise WorkerError("streaming LLM produced no response text")
         await emit(
             {
                 "type": "turn.response_text",
@@ -481,6 +495,8 @@ class LiveTurnRunner:
                     if exc.status_code not in {404, 409, 503}:
                         raise
 
+        if not generated:
+            return response_text, None, None, None
         merged: Path | None = None
         if session.save_output_audio:
             merged = work_dir / "streamed-response.wav"
@@ -624,16 +640,13 @@ class LiveTurnRunner:
                         {
                             "id": tts_stage.id,
                             "kind": tts_stage.kind,
-                            "state": "succeeded",
-                            "output": "audio",
-                            "persistent_worker": True,
+                            "state": "succeeded" if final_worker else "skipped",
+                            "output": "audio" if final_worker else "text",
+                            "persistent_worker": bool(final_worker),
                             "streaming": True,
-                            "delivery_overlap": bool(
-                                final_worker.payload.get("delivery_overlap")
-                            ),
-                            "sequential_fallback": bool(
-                                final_worker.payload.get("sequential_fallback")
-                            ),
+                            "delivery_overlap": bool(final_worker and final_worker.payload.get("delivery_overlap")),
+                            "sequential_fallback": bool(final_worker and final_worker.payload.get("sequential_fallback")),
+                            **({"reason": UNSUPPORTED_TTS_LANGUAGE} if final_worker is None else {}),
                         },
                     ]
                 )
@@ -658,7 +671,7 @@ class LiveTurnRunner:
                     if merged
                     else PipelineValue(kind="text", text=response_text)
                 )
-                streamed_audio = True
+                streamed_audio = final_worker is not None
             else:
                 total = len(active)
                 for index, stage in enumerate(active):
@@ -673,6 +686,14 @@ class LiveTurnRunner:
                     start = 0.05 + index / max(total, 1) * 0.85
                     span = 0.85 / max(total, 1)
                     if stage.kind in {"speech.asr", "speech.tts"}:
+                        if stage.kind == "speech.tts" and value.kind == "text" and not self._can_speak(session, stage, value.text):
+                            # The prior ASR/AI value is still usable even when no
+                            # audio can be generated; skip audio-only dependents.
+                            trace.append({"id": stage.id, "kind": stage.kind, "state": "skipped", "reason": UNSUPPORTED_TTS_LANGUAGE})
+                            trace.extend({"id": rest.id, "kind": rest.kind, "state": "skipped", "reason": "audio_unavailable"} for rest in active[index + 1:])
+                            await emit({"type": "turn.speech.skipped", "job_id": job_id, "reason": UNSUPPORTED_TTS_LANGUAGE})
+                            await emit({"type": "stage.completed", "job_id": job_id, "stage_id": stage.id, "kind": stage.kind})
+                            break
                         if (
                             stage.kind == "speech.tts"
                             and session.preset == "simultaneous-translation"

@@ -11,6 +11,9 @@ from sonicforge.workers import WorkerError, WorkerResult
 
 
 class FakeJobs:
+    def _apply_tts_preferences(self, request):
+        return request
+
     def _resolve_voice(self, request):
         return request
 
@@ -287,5 +290,46 @@ def test_rejected_overlap_drains_llm_then_runs_sequential_tts(tmp_path):
             "これは最初の十分に長い文です。",
             "これは二番目の十分に長い文です。",
         ]
+
+    asyncio.run(scenario())
+
+
+def test_streaming_english_reply_keeps_text_without_synthesis(tmp_path):
+    class EnglishHost(FakeHostClient):
+        async def ai_stream(self, *_args, **_kwargs):
+            yield {"type": "content", "content": "Here is a concise English reply."}
+            yield {"type": "done"}
+
+    class GuardedPool:
+        async def evict(self, _kind):
+            pass
+
+        async def execute(self, *_args, **_kwargs):
+            raise AssertionError("English text must never reach the TTS worker")
+
+    async def scenario():
+        install_live_streaming_extensions()
+        runner = object.__new__(LiveTurnRunner)
+        runner.jobs = FakeJobs()
+        runner.runtime = FakeRuntime()
+        runner.host_session = FakeHostSession()
+        runner.host_client = EnglishHost()
+        runner.worker_pool = GuardedPool()
+        session = session_contract()
+        events = []
+
+        async def emit(event):
+            events.append(event)
+
+        async def emit_audio(*_args):
+            raise AssertionError("English turn must not emit audio frames")
+
+        result = await runner._stream_ai_to_tts(
+            "job:english", session, session.pipeline.stages[1], session.pipeline.stages[2],
+            "test", None, tmp_path, emit, emit_audio,
+        )
+        assert result == ("Here is a concise English reply.", None, None, None)
+        assert [event["type"] for event in events] == ["turn.speech.skipped", "turn.response_text"]
+        assert events[0]["reason"] == "irodori_japanese_only"
 
     asyncio.run(scenario())

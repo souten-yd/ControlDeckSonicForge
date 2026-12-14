@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Button, Card, Chips, createStore, describeError, ErrorNotice, Field, formatDuration, Notice, Row, Select, Stack, t, TextArea, TextInput, toast, useLocale } from "@forge/kit";
-import { api, host } from "./api";
+import { api, host, isSpeakableVoice } from "./api";
 import { AudioInput, emptySlot, type AudioSlot } from "./AudioInput";
-import { LANGUAGES, PIPELINE_PRESETS, QUALITIES, STAGE_INPUT_TYPE } from "./constants";
+import { IRODORI_ENGINE, LANGUAGES, PIPELINE_PRESETS, QUALITIES, STAGE_INPUT_TYPE } from "./constants";
 import { assetTitle, Stage } from "./shared";
 import { app, submitTask } from "./state";
 
@@ -37,9 +37,16 @@ function requestBody(value: PipelineState): Record<string, unknown> {
     pipeline: value.preset, input, delivery,
     stages: value.stages.map((stage) => {
       const item: Record<string, unknown> = { id: stage.id, kind: stage.kind, language: stage.language, quality: stage.quality, routing: { engine: null, model: null, device: "auto" }, parameters: {} };
-      if (stage.kind === "speech.tts" && stage.voice_id) item.voice_id = stage.voice_id;
+      if (stage.kind === "speech.tts") {
+        item.language = "ja";
+        item.routing = { engine: IRODORI_ENGINE, model: null, device: "auto" };
+        if (app.get().voices.some((voice) => voice.id === stage.voice_id && isSpeakableVoice(voice))) item.voice_id = stage.voice_id;
+      }
       // runtime は system_prompt を読む。instruction のままだと指示が捨てられる。
-      if (stage.kind === "host.ai.text" && stage.instruction) item.parameters = { system_prompt: stage.instruction };
+      if (stage.kind === "host.ai.text") {
+        const instruction = stage.instruction.trim() || (value.preset === "dub" ? t("pipeline.instructionPlaceholder") : "");
+        if (instruction) item.parameters = { system_prompt: instruction };
+      }
       return item;
     }),
   };
@@ -121,7 +128,8 @@ export function PipelinePanel() {
                 <b style={{ fontSize: 13 }}>{index + 1}. {t(`stage.${stage.kind}`)}</b>
                 <div className="fk-cols">
                   <Field label={t("pipeline.language")}>
-                    <Select value={stage.language} onChange={(language) => setStage(index, { language })} options={LANGUAGES.map((id) => ({ value: id as string, label: id === "auto" ? t("fk.auto") : t(`language.${id}`) }))} />
+                    {stage.kind === "speech.tts" ? <p className="fk-hint">{t("speak.irodoriOnly")}</p> :
+                      <Select value={stage.language} onChange={(language) => setStage(index, { language })} options={LANGUAGES.map((id) => ({ value: id as string, label: id === "auto" ? t("fk.auto") : t(`language.${id}`) }))} />}
                   </Field>
                   <Field label={t("adv.quality")}>
                     <Select value={stage.quality} onChange={(quality) => setStage(index, { quality })} options={QUALITIES.map((id) => ({ value: id as string, label: t(`quality.${id}`) }))} />
@@ -129,7 +137,7 @@ export function PipelinePanel() {
                 </div>
                 {stage.kind === "speech.tts" && (
                   <Field label={t("speak.voice")}>
-                    <Select value={stage.voice_id} onChange={(voice_id) => setStage(index, { voice_id })} options={[{ value: "", label: t("speak.voiceAuto") }, ...voices.map((item) => ({ value: item.id, label: item.name }))]} />
+                    <Select value={stage.voice_id} onChange={(voice_id) => setStage(index, { voice_id })} options={[{ value: "", label: t("speak.voiceAuto") }, ...voices.filter(isSpeakableVoice).map((item) => ({ value: item.id, label: item.name }))]} />
                   </Field>
                 )}
                 {stage.kind === "host.ai.text" && (

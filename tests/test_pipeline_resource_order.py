@@ -14,8 +14,9 @@ from sonicforge.pipeline_runtime import PipelineRuntime
 from sonicforge.pipeline_schema import PipelineRequest
 
 
+@pytest.mark.parametrize("old_tts", ["tts.qwen3", "tts.gpt-sovits"])
 @pytest.mark.asyncio
-async def test_asr_ai_tts_releases_between_stages(env, monkeypatch):
+async def test_asr_ai_tts_releases_between_stages(env, monkeypatch, old_tts):
     wav = env / 'input.wav'
     write_tone_wav(wav)
     audio_bytes = wav.read_bytes()
@@ -63,7 +64,10 @@ async def test_asr_ai_tts_releases_between_stages(env, monkeypatch):
     host = ControlDeckHostClient('http://127.0.0.1:8765', transport=httpx.MockTransport(handler))
     manager = JobManager(settings, factory, EventBus(), host_client=host)
 
-    def gpu_required(_request):
+    def gpu_required(request):
+        if request["task"] == "speech.tts.synthesize":
+            assert request["routing"]["engine"] == "tts.irodori"
+            assert request["routing"].get("model") is None
         return True
 
     async def acquire(_job_id, request, _execution):
@@ -91,7 +95,7 @@ async def test_asr_ai_tts_releases_between_stages(env, monkeypatch):
         'stages': [
             {'id': 'asr', 'kind': 'speech.asr', 'routing': {'engine': 'fake', 'model': None, 'device': 'auto'}},
             {'id': 'llm', 'kind': 'host.ai.text'},
-            {'id': 'tts', 'kind': 'speech.tts', 'routing': {'engine': 'fake', 'model': None, 'device': 'auto'}},
+            {'id': 'tts', 'kind': 'speech.tts', 'routing': {'engine': old_tts, 'model': 'obsolete-pack', 'device': 'auto'}},
         ],
         'delivery': {'mode': 'asset', 'profile': 'test'},
     })
@@ -181,12 +185,9 @@ def test_the_declared_vram_matches_what_the_engines_measured(env):
         estimate = manager._resource_estimate({"task": task}, "job_1")
         assert estimate["vram"]["execution_peak_bytes"] == peak, task
 
-    gpt = manager._resource_estimate(
-        {"task": "speech.tts.synthesize", "routing": {"engine": "tts.gpt-sovits"}},
-        "job_gpt",
-    )
-    assert gpt["vram"]["execution_peak_bytes"] == 1_612_531_200
-    assert gpt["residency_key"] == "sonicforge:gpt-sovits"
+    tts = manager._resource_estimate({"task": "speech.tts.synthesize"}, "job_tts")
+    assert tts["vram"]["execution_peak_bytes"] == 4 * 1024**3
+    assert tts["residency_key"] == "sonicforge:irodori-tts"
 
 
 def test_speech_runs_in_bfloat16():
@@ -205,12 +206,12 @@ def test_speech_runs_in_bfloat16():
     from pathlib import Path
 
     root = Path(__file__).parents[1] / "worker_packs"
-    for path in (root / "whisper" / "worker.py", root / "whisper" / "live_worker.py",
-                 root / "qwen_tts" / "worker.py", root / "qwen_tts" / "live_worker.py",
-                 root / "gpt_sovits" / "worker.py"):
+    for path in (root / "whisper" / "worker.py", root / "whisper" / "live_worker.py"):
         source = path.read_text(encoding="utf-8")
         assert "torch.bfloat16" in source, path.name
         assert "torch.float16" not in source, path.name
+    irodori = (root / "irodori_tts" / "worker.py").read_text(encoding="utf-8")
+    assert 'precision = "bf16" if device != "cpu" else "fp32"' in irodori
 
 
 def test_speech_workers_read_one_line_at_a_time():
@@ -222,8 +223,7 @@ def test_speech_workers_read_one_line_at_a_time():
     from pathlib import Path
 
     root = Path(__file__).parents[1] / "worker_packs"
-    for path in (root / "qwen_tts" / "worker.py", root / "whisper" / "worker.py",
-                 root / "gpt_sovits" / "worker.py"):
+    for path in (root / "irodori_tts" / "worker.py", root / "whisper" / "worker.py"):
         # コメントで言及することはあるので、実行される行だけを見る。
         code = [line for line in path.read_text(encoding="utf-8").splitlines()
                 if not line.lstrip().startswith("#")]
@@ -242,7 +242,7 @@ def test_only_speech_engines_are_kept_loaded():
     from sonicforge.workers import _WARM_ENGINES
 
     assert _WARM_ENGINES == {
-        "tts.qwen3", "tts.gpt-sovits", "asr.whisper", "tts.irodori", "music.acemusic-v1-flash",
+        "asr.whisper", "tts.irodori", "music.acemusic-v1-flash",
     }
 
 

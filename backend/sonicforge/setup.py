@@ -21,15 +21,15 @@ from .db import SetupComponent
 
 PROFILE_COMPONENTS = {
     "speech-essentials": ["speech-essentials"],
-    "gpt-sovits": ["gpt-sovits"],
+    # 旧 setup API・CLI の入力を判別し、廃止理由を明示できるよう残す。
+    "gpt-sovits": [],
     "game-audio": ["game-audio"],
     # 音楽は ACE Music v1 Flash だけ（0.13.0 で ACE-Step を消した）。
     "music": ["music"],
-    "full-studio": ["speech-essentials", "gpt-sovits", "game-audio", "music", "speech-check"],
+    "full-studio": ["speech-essentials", "game-audio", "music", "speech-check"],
     # 読み上げの後の検査（日本語 ASR とかなの照合）。CPU だけで動く。
     "speech-check": ["speech-check"],
-    # 高品質の追加の部品。どれも GPU（ROCm）で動かし、既定の道（Qwen3-TTS・
-    # Stable Audio）は変えない。選んだときだけ使う。
+    # ROCm の TTS は Irodori。MOSS-SFX は必要なときに追加する。
     "sfx-moss": ["sfx-moss"],
     "tts-irodori": ["tts-irodori"],
     "hq-audio": ["sfx-moss", "tts-irodori", "speech-check"],
@@ -38,10 +38,6 @@ PROFILE_COMPONENTS = {
 }
 
 STABILITY_TERMS = "stability-ai-community-license"
-QWEN_CUSTOM_VOICE = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
-QWEN_CLONE_BASE = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
-QWEN_VOICE_DESIGN = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
-GPT_SOVITS_MODEL = "lj1995/GPT-SoVITS"
 KOTOBA_WHISPER = "kotoba-tech/kotoba-whisper-v2.0"
 WHISPER_TURBO = "openai/whisper-large-v3-turbo"
 STABLE_AUDIO_SMALL_SFX = "stabilityai/stable-audio-3-small-sfx"
@@ -207,7 +203,6 @@ class RuntimeSpec:
     prefetch_models: tuple[str, ...] = ()
     engine_models: tuple[str, ...] = ()
     required_terms: tuple[str, ...] = ()
-    model_preparer: Path | None = None
     # pip + venv の既定の組み立てでは作れない runtime の組み立て方（"acemusic" = uv・Python 3.14・
     # vLLM の ROCm 版・Rust の実行ファイル・重み）。
     installer: str | None = None
@@ -283,56 +278,39 @@ def detect_backend() -> str:
     return "cpu"
 
 
+def _retired_setup_reason(profile: str, explicit: list[str] | None) -> str | None:
+    if profile == "gpt-sovits" or "gpt-sovits" in (explicit or ()):
+        return "tts_engine_retired: GPT-SoVITS is no longer available; use tts-irodori for Japanese speech synthesis"
+    return None
+
+
 def runtime_specs(
     settings: Settings, profile: str, explicit: list[str] | None = None
 ) -> list[RuntimeSpec]:
-    components = list(explicit or PROFILE_COMPONENTS.get(profile, []))
     backend = detect_backend()
+    if _retired_setup_reason(profile, explicit):
+        return []
+    components = list(explicit or PROFILE_COMPONENTS.get(profile, []))
+    # 既定の導入・更新では、ROCm 機だけ Irodori も用意する。CPU では Whisper
+    # 単独の導入をブロックしない。明示されたコンポーネントは勝手に増やさない。
+    if not explicit and backend == "rocm" and profile in {"speech-essentials", "full-studio"}:
+        components.append("tts-irodori")
     specs: list[RuntimeSpec] = []
 
     if "speech-essentials" in components:
-        runtime_id = "speech-rocm" if backend == "rocm" else "speech-cpu"
+        asr_backend = "rocm" if backend == "rocm" and profile != "cpu-essentials" else "cpu"
+        # 旧 speech-rocm / speech-cpu を書き替えないので、直前のバージョンへ
+        # ロールバックでき、既存の共有 Whisper モデルも同じ場所から使える。
+        runtime_id = f"speech-asr-{asr_backend}"
         specs.append(
             RuntimeSpec(
                 "speech-essentials",
                 runtime_id,
                 settings.repo_root / "runtimes" / runtime_id / "requirements.txt",
-                # Runtime + all models exposed by initial Speech/Voices UI.
-                # This remains an intentionally conservative free-space estimate.
-                18_000_000_000,
-                smoke_imports=("torch", "qwen_tts", "transformers"),
-                prefetch_models=(
-                    QWEN_CUSTOM_VOICE,
-                    QWEN_CLONE_BASE,
-                    QWEN_VOICE_DESIGN,
-                    KOTOBA_WHISPER,
-                    WHISPER_TURBO,
-                ),
-            )
-        )
-    if "gpt-sovits" in components and backend == "rocm":
-        specs.append(
-            RuntimeSpec(
-                "gpt-sovits",
-                "speech-gpt-sovits-rocm",
-                settings.repo_root
-                / "runtimes"
-                / "speech-gpt-sovits-rocm"
-                / "requirements.txt",
-                8_000_000_000,
-                extra_install=("pyopenjtalk==0.4.1",),
-                smoke_imports=("torch", "torchaudio", "soundfile"),
-                # 英語の読み付けは g2p_en を通り、そこが NLTK の品詞タグと
-                # 発音辞書を要る。入っていないと日本語だけ通って英語が
-                # worker_failed で落ちる（実機で起きた。NLTK 3.8.2 で
-                # averaged_perceptron_tagger が _eng へ改名されており、旧名
-                # だけがある機械では見つからない）。
-                nltk_resources=("averaged_perceptron_tagger_eng", "cmudict"),
-                engine_models=(GPT_SOVITS_MODEL,),
-                model_preparer=settings.repo_root
-                / "worker_packs"
-                / "gpt_sovits"
-                / "prepare.py",
+                # Whisper 2 本と runtime の展開時の余裕を含む。
+                12_000_000_000,
+                smoke_imports=("torch", "transformers"),
+                prefetch_models=(KOTOBA_WHISPER, WHISPER_TURBO),
             )
         )
 
@@ -417,7 +395,7 @@ def runtime_specs(
 # GPU でだけ確かめた部品。CPU でも import はできるが、速さも出来も測っていない。
 GPU_ONLY_COMPONENTS = frozenset({"sfx-moss", "tts-irodori", "music"})
 STATUS_COMPONENTS = (
-    "core", "speech-essentials", "gpt-sovits", "game-audio", "music", "sfx-moss", "tts-irodori",
+    "core", "speech-essentials", "game-audio", "music", "sfx-moss", "tts-irodori",
     "speech-check",
 )
 
@@ -427,8 +405,6 @@ def _blockers(specs: list[RuntimeSpec]) -> list[str]:
     for spec in specs:
         if not spec.requirements.is_file():
             result.append(f"missing runtime requirements: {spec.runtime_id}")
-        if spec.component == "gpt-sovits" and detect_backend() != "rocm":
-            result.append("GPT-SoVITS currently requires the Linux ROCm route")
         if spec.component in GPU_ONLY_COMPONENTS and detect_backend() != "rocm":
             result.append(f"{spec.component} currently requires the Linux ROCm route")
         if spec.component == "music" and shutil.which("git") is None:
@@ -551,7 +527,7 @@ def plan(
             if any(s.component == "music" for s in specs)
             else []
         ),
-        "blockers": _blockers(specs),
+        "blockers": ([reason] if (reason := _retired_setup_reason(profile, explicit)) else _blockers(specs)),
         "terms": terms,
     }
 
@@ -624,9 +600,6 @@ def _fingerprint(spec: RuntimeSpec) -> str:
         if model in MODEL_REVISIONS:
             h.update(b"@")
             h.update(MODEL_REVISIONS[model].encode())
-    if spec.model_preparer:
-        h.update(b"\0preparer\0")
-        h.update(spec.model_preparer.read_bytes())
     if spec.installer == "acemusic":
         # この runtime は uv が取る Python 3.14 で、核の Python には依らない。核の Python が変わるたびに
         # 20GB を作り直さない。作り方を決める固定値は入れる。
@@ -743,34 +716,6 @@ async def _prefetch_models(
     return value
 
 
-async def _prepare_engine_models(
-    settings: Settings,
-    python: Path,
-    spec: RuntimeSpec,
-    env: dict[str, str],
-) -> list[dict]:
-    if (
-        not spec.engine_models
-        or os.environ.get("SONICFORGE_SETUP_SKIP_MODEL_PREFETCH") == "1"
-    ):
-        return []
-    if spec.model_preparer:
-        raw = await _run_process(
-            [str(python), str(spec.model_preparer), str(settings.models_dir / "gpt-sovits")],
-            env=env,
-            capture=True,
-        )
-        for line in reversed(raw.splitlines()):
-            try:
-                value = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(value, list):
-                return value
-        raise SetupError("GPT-SoVITS model preparation returned invalid metadata")
-    raise SetupError(f"unsupported engine model preparation: {spec.component}")
-
-
 def _reusable_runtime(settings: Settings, spec: RuntimeSpec) -> dict | None:
     """同じ fingerprint の runtime が既に入っていれば、その記録を返す（作り直さない＝新しい容量は要らない）。"""
     active = settings.runtime_dir / spec.runtime_id
@@ -806,7 +751,6 @@ async def _provision_pip_runtime(
         if hint is None:
             raise
         raise SetupError(hint) from exc
-    models.extend(await _prepare_engine_models(settings, python, spec, env))
     return models
 
 
@@ -1069,6 +1013,8 @@ async def apply(
     progress=None,
     accepted_terms: list[str] | None = None,
 ) -> dict:
+    if reason := _retired_setup_reason(profile, explicit):
+        raise SetupError(reason)
     specs = runtime_specs(settings, profile, explicit)
     blockers = _blockers(specs)
     if blockers:
@@ -1088,26 +1034,28 @@ async def apply(
     results = []
     component_results: dict[str, list[dict]] = {}
     for index, spec in enumerate(specs):
-        _upsert(
-            session,
-            spec.component,
-            "installing",
-            {"runtime_id": spec.runtime_id},
-        )
-        if progress:
-            await progress(index / len(specs), f"Installing {spec.component}")
+        previous = session.get(SetupComponent, spec.component)
+        keep_ready = previous is not None and effective_state(previous) == "available"
+        # 別 staging で入れ直す間に、動いている実行環境の readiness を消さない。
+        # ダウンロード失敗や中止は Job に出す。手元の既存環境はそのまま使える。
+        if not keep_ready:
+            _upsert(session, spec.component, "installing", {"runtime_id": spec.runtime_id})
         try:
+            if progress:
+                await progress(index / len(specs), f"Installing {spec.component}")
             result = await _build_runtime(settings, spec)
         except asyncio.CancelledError:
-            _upsert(
-                session,
-                spec.component,
-                "missing",
-                {"runtime_id": spec.runtime_id, "canceled": True},
-            )
+            if not keep_ready:
+                _upsert(
+                    session,
+                    spec.component,
+                    "missing",
+                    {"runtime_id": spec.runtime_id, "canceled": True},
+                )
             raise
         except Exception as exc:
-            _upsert(session, spec.component, "error", {"error": str(exc)[:300]})
+            if not keep_ready:
+                _upsert(session, spec.component, "error", {"error": str(exc)[:300]})
             raise
         component_results.setdefault(spec.component, []).append(result)
         if not any(other.component == spec.component for other in specs[index + 1 :]):

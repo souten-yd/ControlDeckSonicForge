@@ -76,7 +76,15 @@ from .workers import (
     execute,
     route,
 )
-from . import tts_models
+
+
+from .speech_policy import RETIRED_ENGINES, has_owned_reference, japanese_text
+
+
+class SpeechUnavailable(WorkerError):
+    def __init__(self, code: str, detail: str):
+        self.code = code
+        super().__init__(detail)
 
 
 class ResourceWaitError(WorkerError):
@@ -271,60 +279,23 @@ class JobManager:
             return request
         request = dict(request)
         routing = dict(request.get("routing") or {})
-        with self.session_factory() as session:
-            selected = tts_models.preferences(session)
-            # 声を指名しているなら、その声を作った engine で喋る。声は engine ごとに
-            # 作り方が違い、別の engine には渡せない。画面の既定は画面の都合で
-            # 決まっているので、それに引きずられると、MCP から作った声が既定の
-            # engine に回されて「その engine では作れない声だ」と断られる。
-            voice_engine = None
-            voice_model = None
+        engine = routing.get("engine")
+        if not engine or engine in RETIRED_ENGINES:
+            routing["engine"] = IRODORI_ENGINE
+            model = str(routing.get("model") or "").lower()
+            if engine in RETIRED_ENGINES or model.startswith(("qwen/qwen3-tts", "qwen3-tts", "gpt-sovits:", "lj1995/gpt-sovits")):
+                routing.pop("model", None)
+        if routing.get("engine") == IRODORI_ENGINE and not routing.get("model"):
             voice_id = (request.get("input") or {}).get("voice_id")
             if isinstance(voice_id, str) and voice_id.startswith("voice:"):
-                voice = session.get(Voice, voice_id)
-                if voice is not None:
-                    voice_engine = voice.engine_id
-                    # Irodori で作った声は、作った型で読む（型が変わると声が変わる）。
-                    voice_model = (voice.recipe or {}).get("irodori_model")
-            engine = routing.get("engine") or voice_engine or selected["engine_id"]
-            routing["engine"] = engine
-            if (
-                engine == tts_models.IRODORI_ENGINE
-                and not routing.get("model")
-                and voice_model
-            ):
-                routing["model"] = voice_model
-            if engine == tts_models.GPT_SOVITS_ENGINE:
-                model_id = routing.get("model") or selected["gpt_sovits_model_id"]
-                routing["model"] = model_id
-                inp = dict(request.get("input") or {})
-                if not inp.get("voice_id") and selected["gpt_sovits_voice_id"]:
-                    inp["voice_id"] = selected["gpt_sovits_voice_id"]
-                # GPT-SoVITS は複製する声か model pack のどちらかが要る。基本
-                # モデルには pack が無いので、声が決まっていなければ必ず失敗する
-                # ——画面で engine だけ選んで見本の声を選ばなかったときに起きる。
-                #
-                # 断るのではなく、内蔵話者を持つ Qwen3 に回す。頼まれたのは
-                # 「喋らせること」であって「GPT-SoVITS で喋らせること」ではない。
-                # どちらが喋ったかは結果の engine_id に出る。
-                if not inp.get("voice_id") and not self._has_gpt_sovits_pack(session, model_id):
-                    engine = tts_models.QWEN_ENGINE
-                    routing["engine"] = engine
-                    routing.pop("model", None)
-                request["input"] = inp
+                with self.session_factory() as session:
+                    voice = session.get(Voice, voice_id)
+                    if voice is not None and voice.engine_id == IRODORI_ENGINE:
+                        model = (voice.recipe or {}).get("irodori_model")
+                        if model:
+                            routing["model"] = model
         request["routing"] = routing
         return request
-
-    def _has_gpt_sovits_pack(self, session, model_id: str) -> bool:
-        """その model で GPT-SoVITS が声無しに喋れるか。
-
-        pack が見つからないのも「喋れない」に含める。ここで確かめておかないと、
-        worker まで進んでから失敗する。
-        """
-        try:
-            return tts_models.worker_pack(self.settings, session, model_id) is not None
-        except tts_models.ModelPackError:
-            return False
 
     async def wait(self, job_id: str, *, poll_sec: float = 0.05) -> Job | None:
         """job が終わるまで待つ。時計では切らない。
@@ -499,23 +470,14 @@ class JobManager:
         # 新しい task を足した途端に、測ってもいないのに 20 GiB・占有で申告される。
         # 音楽は名前で名指しし、知らない task は見積りが無いと言って断る。
         is_music = task.startswith("music.")
-        if task == "speech.tts.synthesize" and engine == "tts.gpt-sovits":
-            # 実測 1,612,531,200 bytes（R9700 / gfx1201、3 回目）。
-            peak = 1_612_531_200
-            runtime = 120
-            residency = "sonicforge:gpt-sovits"
-        elif task == "speech.tts.synthesize" and engine == IRODORI_ENGINE:
+        if task in {"speech.tts.synthesize", "speech.localization.batch"}:
             peak = IRODORI_PEAK_BYTES
-            runtime = 120
+            runtime = 120 if task == "speech.tts.synthesize" else 1800
             residency = "sonicforge:irodori-tts"
         elif task.startswith("audio.") and engine == MOSS_SFX_ENGINE:
             peak = MOSS_SFX_PEAK_BYTES
             runtime = 300
             residency = "sonicforge:moss-sfx"
-        elif task in {"speech.tts.synthesize", "speech.localization.batch"}:
-            peak = 4 * 1024**3          # 実測 2.49 GiB（bfloat16）
-            runtime = 120 if task == "speech.tts.synthesize" else 1800
-            residency = "sonicforge:qwen3-tts"
         elif task == "speech.asr.transcribe":
             peak = 3 * 1024**3          # 実測 1.84 GiB
             runtime = 180
@@ -565,14 +527,13 @@ class JobManager:
     def _gpu_required(self, request: dict) -> bool:
         if self.settings.enable_fake_worker or request.get("routing", {}).get("engine") == "fake":
             return False
-        if request.get("task") == "speech.localization.batch":
-            return (self.settings.runtime_dir / "speech-rocm" / "bin/python").exists()
+        task = request["task"]
+        engine = request.get("routing", {}).get("engine")
+        if task == "speech.localization.batch":
+            task, engine = "speech.tts.synthesize", IRODORI_ENGINE
         try:
             _engine, python, _script = route(
-                self.settings,
-                request["task"],
-                request.get("content_language", "auto"),
-                request.get("routing", {}).get("engine"),
+                self.settings, task, request.get("content_language", "auto"), engine,
             )
         except WorkerError:
             return False
@@ -719,13 +680,6 @@ class JobManager:
     def _resolve_voice(self, request: dict) -> dict:
         request = dict(request)
         inp = dict(request.get("input") or {})
-        routing = request.get("routing") or {}
-        if routing.get("engine") == tts_models.GPT_SOVITS_ENGINE:
-            model_id = routing.get("model") or tts_models.BASE_GPT_MODEL
-            with self.session_factory() as session:
-                pack = tts_models.worker_pack(self.settings, session, model_id)
-            if pack is not None:
-                inp["_internal_model_pack"] = pack
         voice_id = inp.get("voice_id")
         if not (isinstance(voice_id, str) and voice_id.startswith("voice:")):
             request["input"] = inp
@@ -735,6 +689,14 @@ class JobManager:
             if voice is None:
                 raise WorkerError("Selected logical voice does not exist")
             recipe = dict(voice.recipe or {})
+            if not self.settings.enable_fake_worker:
+                draft = voice.source_type == "design" and voice.engine_id == IRODORI_ENGINE and recipe.get("method") == "design"
+                compatible = (not voice.languages or "ja" in voice.languages) and has_owned_reference(voice, self.settings.data_dir)
+                if not draft and not compatible:
+                    raise SpeechUnavailable(
+                        "voice_requires_irodori_reference",
+                        "Saved voice was retained but has no compatible consented Japanese reference. Select an Irodori voice or import authorized reference audio.",
+                    )
             reference = recipe.get("reference_audio")
             if isinstance(reference, str):
                 candidate = (self.settings.data_dir / reference).resolve()
@@ -758,9 +720,9 @@ class JobManager:
                         continue
                     candidate = (self.settings.data_dir / str(entry.get("audio") or "")).resolve()
                     if not candidate.is_relative_to(voices_root) or not candidate.is_file():
-                        raise WorkerError(
-                            "Voice reference audio is missing or outside SonicForge storage"
-                        )
+                        # Optional older emotion variants may no longer exist. The
+                        # authorized, owned reference above is the neutral fallback.
+                        continue
                     resolved[str(label)] = {**entry, "audio": str(candidate)}
                 recipe["references"] = resolved
                 # 書かれた言い方を、持っている見本の名前に寄せる。当たらなければ
@@ -773,7 +735,7 @@ class JobManager:
                 "name": voice.name,
                 "source_type": voice.source_type,
                 "languages": voice.languages or [],
-                "engine_id": voice.engine_id,
+                "engine_id": IRODORI_ENGINE,
                 "recipe": recipe,
                 "rights_confirmed": bool(voice.rights_confirmed),
             }
@@ -946,7 +908,7 @@ class JobManager:
     ) -> dict[str, Any]:
         inp = request.get("input") or {}
         batch_id = str(inp["batch_id"])
-        locales = list(inp.get("locales") or ["ja", "en"])
+        locales = list(inp.get("locales") or ["ja"])
         mode = str(inp.get("mode") or "pending")
         requested_line_ids = set(inp.get("line_ids") or [])
         with self.session_factory() as session:
@@ -1019,13 +981,6 @@ class JobManager:
                     "voice_id": item["voice_id"],
                 },
             }
-            child_request = self._apply_tts_preferences(child_request)
-            child_request = self._resolve_voice(child_request)
-            # 読みの辞書は一括でもかける（共通はいつも。プロジェクトの辞書は一括の要求の
-            # input.reading_dictionaries）。検査と作り直しは 1 本の読み上げだけ（一括は行数が多い）。
-            child_request["input"]["reading_dictionaries"] = (request.get("input") or {}).get("reading_dictionaries")
-            child_request, _hits = self._apply_readings(child_request)
-
             async def child_progress(value: float, message: str) -> None:
                 base = index / max(total, 1)
                 span = 1.0 / max(total, 1)
@@ -1035,6 +990,10 @@ class JobManager:
                 )
 
             try:
+                child_request = self._resolve_voice(self._apply_tts_preferences(child_request))
+                child_request["input"]["reading_dictionaries"] = (request.get("input") or {}).get("reading_dictionaries")
+                child_request, _hits = self._apply_readings(child_request)
+                self._require_japanese_tts(child_request)
                 result = await execute(
                     self.settings,
                     child_request,
@@ -1219,6 +1178,13 @@ class JobManager:
         chosen.payload["speech_check"] = speech_check.summary(checked, attempts)
         return chosen
 
+    def _require_japanese_tts(self, request: dict, *, check_text: bool = True) -> None:
+        if self.settings.enable_fake_worker:
+            return
+        text = str((request.get("input") or {}).get("text") or "")
+        if request.get("content_language") == "en" or (check_text and not japanese_text(text)):
+            raise SpeechUnavailable("unsupported_tts_language", "Irodori-TTS synthesizes Japanese only. Transcription remains available in Japanese and English.")
+
     async def _run(self, job_id: str) -> None:
         await self._set(job_id, state="running", progress=0.01)
         with self.session_factory() as session:
@@ -1226,9 +1192,6 @@ class JobManager:
             if job is None:
                 return
             request = dict(job.request)
-        if request.get("task") != "speech.localization.batch":
-            request = self._resolve_voice(request)
-
         work_dir = self.settings.data_dir / "tmp" / job_id.replace(":", "_")
         execution = self.hosted.get(job_id)
         lease_renew: asyncio.Task | None = None
@@ -1242,6 +1205,9 @@ class JobManager:
             )
 
         try:
+            if request.get("task") == "speech.tts.synthesize":
+                request = self._resolve_voice(self._apply_tts_preferences(request))
+                self._require_japanese_tts(request, check_text=False)
             if execution is not None:
                 control_watch = asyncio.create_task(
                     self._watch_host_cancel(job_id, execution),
@@ -1273,6 +1239,7 @@ class JobManager:
             readings_hits: list[dict] = []
             if tts:
                 request, readings_hits = self._apply_readings(request)
+                self._require_japanese_tts(request)
             async with self.serialized(job_id):
                 result = await execute(
                     self.settings,

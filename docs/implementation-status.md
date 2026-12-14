@@ -4,6 +4,13 @@ Last updated: 2026-09-05
 
 This file separates **code availability** from **executed evidence**. `IMPLEMENTED` means the path exists on `impl/full-platform-baseline`; it does not mean real models, AMD/ROCm, existing M5 hardware/client, browser E2E or the current full test suite have passed. Anything not actually executed remains `NOT TESTED`.
 
+## Irodori-only speech synthesis (candidate)
+
+- The two retired worker packs have been removed from distribution. Inference, model metadata, voice creation and the UI now use Irodori for Japanese speech. Whisper remains Japanese/English in its own setup runtime; previously installed speech environments can still serve ASR. See [retirement and storage safety](22-irodori-only-speech.md).
+- PASS: isolated real CPU runs from the HTTP job entry point generated a Japanese WAV via a legacy Qwen engine hint (48 kHz, 3.64 s). An authorized clone with a synthetic reference and no transcript also generated a valid WAV (48 kHz, 2.92 s). English synthesis returned `unsupported_tts_language`. No GPU worker or live voice data was changed.
+- PASS: isolated Chromium UI tests: 187 checks across main, voices and responsive/language/theme matrix. Covered keeping and identifying unsupported legacy voices. The dedicated live worker and setup suites passed 15 and 14 checks respectively.
+- NOT TESTED: production deployment/cleanup and local real GPU Irodori for this candidate. Historical files are not removed automatically.
+
 ## Saved voices: multi-select deletion (2026-12-14)
 
 - Create → Voices now has a Select button next to New voice. The user can select saved voice settings by name, cancel, or confirm deletion of exactly the selected count. Existing generated audio is retained. The existing individual voice deletion route handles each selection; after a partial failure the failed selections can be retried without repeating successful deletions.

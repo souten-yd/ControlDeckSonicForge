@@ -317,7 +317,7 @@ export function SettingsView() {
           })}
         </List>
         <ErrorNotice error={error} />
-        <ExpertHint items={[t("component.gpt-sovits"), t("setup.repair"), t("setup.plan"), t("device.title"), t("diagnostics.title")]} />
+        <ExpertHint items={[t("setup.repair"), t("setup.plan"), t("device.title"), t("diagnostics.title")]} />
       </Section>
 
       <ReadingsSection />

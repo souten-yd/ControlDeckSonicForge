@@ -54,9 +54,10 @@ def test_jobs_and_voices_carry_a_timezone_too(env):
     m = load_app()
     with TestClient(m.app) as c:
         created = c.post("/addon/v1/agent/voice/create", json={
-            "name": "時刻の確認", "method": "preset", "speaker": "Ono_Anna", "languages": ["ja"],
-        }).json()
-        assert datetime.fromisoformat(created["created_at"]).tzinfo is not None
+            "name": "時刻の確認", "method": "design", "description": "落ち着いた声", "languages": ["ja"],
+        })
+        assert created.status_code == 200, created.text
+        assert datetime.fromisoformat(created.json()["created_at"]).tzinfo is not None
 
         response = c.post("/addon/v1/tasks", json={
             "task": "speech.tts.synthesize", "input": {"text": "こんにちは。"},

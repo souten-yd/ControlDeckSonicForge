@@ -114,8 +114,8 @@ class LiveSessionResources:
             }
         return {
             "task": "speech.tts.synthesize",
-            "content_language": "auto",
-            "routing": {"engine": None, "model": None, "device": "auto"},
+            "content_language": "ja",
+            "routing": {"engine": "tts.irodori", "model": None, "device": "auto"},
         }
 
     async def _acquire_speech_lease(self, kind: str) -> str | None:

@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
-import { Badge, Button, Card, createStore, ErrorNotice, Field, LazyAudio, Row, Select, Stack, t, TextArea, TextInput, ToggleChips, useLocale } from "@forge/kit";
-import { api, assetContentUrl, commonParts, defaultCommon, encodeId, prefs } from "./api";
+import { Badge, Button, Card, createStore, ErrorNotice, Field, LazyAudio, Row, Select, Stack, t, TextArea, TextInput, useLocale } from "@forge/kit";
+import { api, assetContentUrl, commonParts, defaultCommon, encodeId, isSpeakableVoice, prefs } from "./api";
 import { SetupGate, useGated } from "./shared";
 import { app, isActive, submitTask } from "./state";
 
-/* セリフ一括（ローカライズ）。1 行ずつ設定を繰り返さずに、日英のセリフを同じ条件でまとめて作る。 */
+/* セリフ一括（ローカライズ）。1 行ずつ設定を繰り返さずに、日本語セリフをまとめて作る。既存の英語欄と音声は残す。 */
 interface Line { line_id: string; character: string | null; ja_text: string | null; en_text: string | null; voice_id?: string | null; status?: string; qa?: { state?: string; locales?: Record<string, { state?: string }> }; outputs?: Record<string, string> }
 interface Batch { id: string; name: string; state: string; lines: Line[] }
 
-const batch = createStore<{ name: string; filename: string; rows: string; locales: string[]; voices: Record<string, string>; batchId: string; current: Batch | null; error: unknown }>({
-  name: "Dialogue", filename: "{line_id}_{locale}.wav", rows: "", locales: ["ja", "en"], voices: {}, batchId: "", current: null, error: null,
+const batch = createStore<{ name: string; filename: string; rows: string; voices: Record<string, string>; batchId: string; current: Batch | null; error: unknown }>({
+  name: "Dialogue", filename: "{line_id}_{locale}.wav", rows: "", voices: {}, batchId: "", current: null, error: null,
 });
 
 /* 「ID | キャラ | 日本語 | English」を基本に、CSV とタブ区切りも受ける。区切りを 1 つに強制すると、表計算から貼っただけで全部 1 列になる。 */
@@ -39,14 +39,18 @@ async function renderBatch(id: string, mode: string): Promise<void> {
   try {
     await submitTask("batch", "/tasks", {
       ...commonParts(defaultCommon()), task: "speech.localization.batch", profile: "localization-default",
-      input: { batch_id: id, locales: batch.get().locales, mode, line_ids: [] }, content_language: "auto",
+      input: { batch_id: id, locales: ["ja"], mode, line_ids: [] }, content_language: "auto",
     });
   } catch (error) { batch.set({ error }); }
 }
 
 async function createBatch(): Promise<void> {
   const value = batch.get();
-  const lines = parseRows(value.rows).map((row) => ({ ...row, voice_id: (row.character && value.voices[row.character]) || null }));
+  const voices = new Set(app.get().voices.filter(isSpeakableVoice).map((voice) => voice.id));
+  const lines = parseRows(value.rows).map((row) => {
+    const voice = row.character ? value.voices[row.character] : "";
+    return { ...row, voice_id: voice && voices.has(voice) ? voice : null };
+  });
   batch.set({ error: null });
   try {
     const created = await api.post<{ id: string }>("/localization/batches", { name: value.name || "Dialogue", profile: { filename: value.filename || "{line_id}_{locale}.wav" }, lines });
@@ -106,10 +110,7 @@ export function BatchPanel() {
             <Field label={t("batch.rows")} htmlFor="batch-rows" hint={t("batch.parsed", { n: rows.length })}>
               <TextArea id="batch-rows" rows={8} value={value.rows} placeholder={t("batch.rowsPlaceholder")} onChange={(event) => batch.set({ rows: event.target.value })} />
             </Field>
-            <Field label={t("batch.locales")}>
-              <ToggleChips label={t("batch.locales")} values={value.locales} min={1} onChange={(locales) => batch.set({ locales })}
-                choices={[{ value: "ja", label: t("language.ja") }, { value: "en", label: t("language.en") }]} />
-            </Field>
+            <p className="fk-hint">{t("batch.irodoriOnly")}</p>
             {/* 行に出てきたキャラクターにだけ声を割り当てる。何百行あっても設定を繰り返さずに済むのが、この画面の存在意義。 */}
             {characters.length > 0 && (
               <Field label={t("batch.voices")} hint={t("batch.voicesHint")}>
@@ -118,14 +119,14 @@ export function BatchPanel() {
                     <Row key={character}>
                       <span style={{ flex: "0 0 30%", minWidth: 0, fontSize: 13 }}>{character}</span>
                       <Select value={value.voices[character] || ""} onChange={(voiceId) => batch.set({ voices: { ...value.voices, [character]: voiceId } })}
-                        options={[{ value: "", label: t("speak.voiceAuto") }, ...voices.map((item) => ({ value: item.id, label: item.name }))]} />
+                        options={[{ value: "", label: t("speak.voiceAuto") }, ...voices.filter(isSpeakableVoice).map((item) => ({ value: item.id, label: item.name }))]} />
                     </Row>
                   ))}
                 </Stack>
               </Field>
             )}
             <ErrorNotice error={value.error} />
-            <Button variant="primary" block disabled={rows.length === 0 || gated || running} data-submit onClick={() => void createBatch()}>{t("batch.create")}</Button>
+            <Button variant="primary" block disabled={!rows.some((row) => row.ja_text) || gated || running} data-submit onClick={() => void createBatch()}>{t("batch.create")}</Button>
           </Stack>
         </Card>
         <Card>

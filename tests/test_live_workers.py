@@ -1,9 +1,12 @@
 import asyncio
+
+import pytest
 from pathlib import Path
 
 from sonicforge.config import Settings
 from sonicforge.live_host_session import LiveHostSession
 from sonicforge.live_workers import LiveWorkerPool
+from sonicforge.workers import WorkerError
 
 
 class DummyJobs:
@@ -52,8 +55,10 @@ def tts_request(text: str):
 def test_live_tts_script_follows_selected_engine(tmp_path):
     pool = object.__new__(LiveWorkerPool)
     pool.settings = settings(tmp_path)
-    assert pool._live_script("tts", "tts.qwen3").name == "live_worker.py"
-    assert pool._live_script("tts", "tts.gpt-sovits").name == "worker.py"
+    assert pool._live_script("tts", "tts.irodori").parts[-2:] == ("irodori_tts", "worker.py")
+    for retired in ("tts.qwen3", "tts.gpt-sovits"):
+        with pytest.raises(WorkerError):
+            pool._live_script("tts", retired)
 
 
 def test_persistent_worker_process_is_reused_and_terminated_on_session_close(tmp_path):

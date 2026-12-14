@@ -84,7 +84,7 @@ def _parent_death_guard() -> None:
 
 
 _parent_death_guard()
-_KANA_OR_KANJI = re.compile(r"[぀-ヿ㐀-鿿]")
+_KANA_OR_KANJI = re.compile(r"[ぁ-ゖァ-ヺ一-龯々〆ヵヶ]")
 _RUNTIMES: dict[tuple, object] = {}
 
 
@@ -286,7 +286,7 @@ def is_design_draft(voice: dict | None) -> bool:
     )
 
 
-def handle(payload: dict) -> None:
+def handle(payload: dict, emit=_emit) -> None:
     request = payload["request"]
     work = Path(payload["work_dir"])
     work.mkdir(parents=True, exist_ok=True)
@@ -296,7 +296,7 @@ def handle(payload: dict) -> None:
         raise ValueError("speech synthesis requires input.text")
     if request.get("content_language") == "en" or not _KANA_OR_KANJI.search(text):
         raise ValueError(
-            "Irodori-TTS reads Japanese only; use tts.qwen3 for English text"
+            "Irodori-TTS reads Japanese only; English audio is unavailable"
         )
     routing = request.get("routing", {})
     model_key = pick_model(routing.get("model"))
@@ -318,11 +318,11 @@ def handle(payload: dict) -> None:
     steps = STEPS.get(str(request.get("quality") or "balanced"))
     device = _resolve_device(str(routing.get("device") or "auto"))
 
-    _emit({"type": "progress", "progress": 0.05, "message": "Loading Irodori-TTS"})
+    emit({"type": "progress", "progress": 0.05, "message": "Loading Irodori-TTS"})
     started = time.monotonic()
     runtime = _runtime(device, model_key)
     loaded = time.monotonic()
-    _emit({"type": "progress", "progress": 0.3, "message": "Synthesizing speech"})
+    emit({"type": "progress", "progress": 0.3, "message": "Synthesizing speech"})
     segments: list[dict] = []
     with redirect_stdout(sys.stderr):
         import soundfile as sf
@@ -332,7 +332,7 @@ def handle(payload: dict) -> None:
             torch.cuda.reset_peak_memory_stats()  # 常駐する worker でも 1 件ごとの山を測る
         if draft:
             wav, sample_rate, segments, caption = _design_voice(
-                runtime, model_key, voice["recipe"], text, steps, work
+                runtime, model_key, voice["recipe"], text, steps, work, emit=emit
             )
             recipe_seed = voice["recipe"].get("seed")
             used_seed = int(recipe_seed if recipe_seed is not None else seed)
@@ -373,7 +373,7 @@ def handle(payload: dict) -> None:
         result_payload["voice_id"] = voice.get("id")
     if peak_vram is not None:
         result_payload["peak_vram_bytes"] = peak_vram
-    _emit({
+    emit({
         "type": "result",
         "engine_id": "tts.irodori",
         "engine_version": spec["version"],
@@ -385,7 +385,7 @@ def handle(payload: dict) -> None:
     })
 
 
-def _design_voice(runtime, model_key, recipe, anchor_fallback, steps, work):
+def _design_voice(runtime, model_key, recipe, anchor_fallback, steps, work, emit=_emit):
     """説明文（caption）だけで見本を 1 本作り、感情別の見本をその見本からの参照で作る。
 
     声の同一性は「注文文・本文・seed」で決まるので、中立の見本は 1 本だけ作る。
@@ -416,7 +416,7 @@ def _design_voice(runtime, model_key, recipe, anchor_fallback, steps, work):
         anchor_path = work / "anchor.wav"
         sf.write(anchor_path, pieces[0], sample_rate, subtype="PCM_24")
         for index, (label, spoken) in enumerate(emotion_texts):
-            _emit({
+            emit({
                 "type": "progress",
                 "progress": 0.5 + 0.4 * (index / max(1, len(emotion_texts))),
                 "message": f"Deriving {label} reference",
@@ -451,13 +451,20 @@ def main() -> None:
             return
         if not raw.strip():
             continue
+        # The live protocol correlates every event; regular persistent jobs omit the ID.
+        request_id = None
+
+        def emit(event: dict) -> None:
+            _emit({**event, "request_id": request_id} if request_id is not None else event)
+
         try:
             payload = json.loads(raw)
             if payload.get("type") == "shutdown":
                 return
-            handle(payload)
+            request_id = payload.get("request_id")
+            handle(payload, emit)
         except Exception as exc:  # noqa: BLE001 - worker は理由を返して次を待つ
-            _emit({"type": "error", "message": str(exc)[:2000]})
+            emit({"type": "error", "message": str(exc)[:2000]})
 
 
 if __name__ == "__main__":

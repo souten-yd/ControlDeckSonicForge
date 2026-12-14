@@ -19,7 +19,6 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
-from . import tts_models
 from .capabilities import _state
 from .config import Settings
 from .workers import ACEMUSIC_ENGINE
@@ -29,9 +28,6 @@ from .setup import (
     ACEMUSIC_MODEL_URL,
     ACEMUSIC_SITE,
     KOTOBA_WHISPER,
-    QWEN_CUSTOM_VOICE,
-    QWEN_VOICE_DESIGN,
-    GPT_SOVITS_MODEL,
     IRODORI_TTS,
     MOSS_SFX,
     STABLE_AUDIO_SMALL_SFX,
@@ -41,7 +37,7 @@ from .setup import (
 # task -> (component that must be installed, model ids in the order to offer)
 TASK_MODELS: dict[str, tuple[str, tuple[str, ...]]] = {
     "speech.asr.transcribe": ("speech-essentials", (KOTOBA_WHISPER, WHISPER_TURBO)),
-    "speech.tts.synthesize": ("speech-essentials", (QWEN_CUSTOM_VOICE, QWEN_VOICE_DESIGN)),
+    "speech.tts.synthesize": ("tts-irodori", (IRODORI_TTS,)),
     "audio.sfx.generate": ("game-audio", (STABLE_AUDIO_SMALL_SFX,)),
     "audio.ambience.generate": ("game-audio", (STABLE_AUDIO_SMALL_SFX,)),
     "music.generate": ("music", (ACEMUSIC_MODEL,)),
@@ -51,7 +47,7 @@ TASK_MODELS: dict[str, tuple[str, tuple[str, ...]]] = {
 # asking for a free-text engine id nobody can guess.
 TASK_ENGINE: dict[str, str] = {
     "speech.asr.transcribe": "asr.whisper",
-    "speech.tts.synthesize": "tts.qwen3",
+    "speech.tts.synthesize": "tts.irodori",
     "audio.sfx.generate": "audio.stable-audio-3",
     "audio.ambience.generate": "audio.stable-audio-3",
     "music.generate": ACEMUSIC_ENGINE,
@@ -74,7 +70,6 @@ ENGINE_ATTRIBUTION: dict[str, dict[str, str]] = {
 }
 
 OPTIONAL_ENGINES: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
-    "speech.tts.synthesize": (("tts.irodori", "tts-irodori", (IRODORI_TTS,)),),
     "audio.sfx.generate": (("audio.moss-sfx", "sfx-moss", (MOSS_SFX,)),),
     "audio.ambience.generate": (("audio.moss-sfx", "sfx-moss", (MOSS_SFX,)),),
 }
@@ -114,33 +109,6 @@ def model_document(
         if optional and task != "speech.tts.synthesize":
             entry["engines"] = [
                 {"id": TASK_ENGINE[task], "installed": ready, "models": entry["models"]},
-                *optional,
-            ]
-        if task == "speech.tts.synthesize":
-            gpt_ready = fake_enabled or bool(
-                settings
-                and (settings.runtime_dir / "speech-gpt-sovits-rocm/bin/python").is_file()
-                and (settings.models_dir / "gpt-sovits/sonicforge-gpt-sovits.json").is_file()
-            )
-            gpt_models = (
-                [
-                    {"id": item["id"], "installed": gpt_ready}
-                    for item in tts_models.model_document(settings, session)["models"]
-                ]
-                if settings
-                else [{"id": GPT_SOVITS_MODEL, "installed": gpt_ready}]
-            )
-            entry["engines"] = [
-                {
-                    "id": "tts.qwen3",
-                    "installed": ready,
-                    "models": entry["models"],
-                },
-                {
-                    "id": "tts.gpt-sovits",
-                    "installed": gpt_ready,
-                    "models": gpt_models,
-                },
                 *optional,
             ]
         tasks.append(entry)

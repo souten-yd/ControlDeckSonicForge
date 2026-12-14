@@ -11,14 +11,25 @@ from typing import Awaitable, Callable
 
 from .config import Settings
 from .live_host_session import LiveHostSession
+from .speech_policy import japanese_text
 from .workers import (
+    IRODORI_ENGINE,
     MAX_STDERR_TAIL_BYTES,
     MAX_WORKER_OUTPUT_BYTES,
     WorkerError,
     WorkerResult,
     _close_process_transport,
+    _worker_environment,
     route,
 )
+
+UNSUPPORTED_TTS_LANGUAGE = "irodori_japanese_only"
+
+
+def can_speak_japanese(text: str | None, language: str | None = None) -> bool:
+    """Mirror the Irodori worker input guard before requesting a GPU."""
+    return language != "en" and bool(text and japanese_text(text))
+
 
 ProgressCallback = Callable[[float, str], Awaitable[None]]
 
@@ -101,10 +112,8 @@ class LiveWorkerPool:
             return self.settings.repo_root / "worker_packs/fake/live_worker.py"
         if key == "asr":
             return self.settings.repo_root / "worker_packs/whisper/live_worker.py"
-        if key == "tts":
-            if engine_id == "tts.gpt-sovits":
-                return self.settings.repo_root / "worker_packs/gpt_sovits/worker.py"
-            return self.settings.repo_root / "worker_packs/qwen_tts/live_worker.py"
+        if key == "tts" and engine_id == IRODORI_ENGINE:
+            return self.settings.repo_root / "worker_packs/irodori_tts/worker.py"
         raise WorkerError(f"unsupported live worker key: {key}")
 
     async def _evict(self, key: str) -> None:
@@ -170,11 +179,7 @@ class LiveWorkerPool:
         if not live_script.is_file():
             await self.host_session.release_worker_lease(key)
             raise WorkerError(f"persistent live worker is missing: {live_script.name}")
-        env = {
-            **os.environ,
-            "PYTHONPATH": str(self.settings.repo_root),
-            "HF_HOME": str(self.settings.models_dir / "huggingface"),
-        }
+        env = _worker_environment(self.settings, engine_id)
         try:
             proc = await asyncio.create_subprocess_exec(
                 str(python),

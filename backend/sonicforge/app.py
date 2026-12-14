@@ -32,7 +32,7 @@ from .host.client import ControlDeckHostClient, HostApiError, HostIdentity
 from .host.files import read_grant
 from .jobs import HostedExecution, JobManager, ProgressGate
 from .legacy_data import LegacyDataError, migrate_discovered_legacy_data
-from .schemas import ASR_SOURCE_FIELDS, LocalizationBatchCreate, SetupApplyRequest, SetupCredentials, TaskRequest, TtsPreferenceUpdate, TtsSampleInstall, VoiceCreate
+from .schemas import ASR_SOURCE_FIELDS, LocalizationBatchCreate, SetupApplyRequest, SetupCredentials, TaskRequest, TtsPreferenceUpdate, VoiceCreate
 from .workers import (
     keep_engines_warm,
     retire_warm_workers,
@@ -44,7 +44,6 @@ from . import voice_catalog
 from . import voice_cast
 from . import setup as setup_service
 from . import tts_models
-from . import tts_samples
 from . import __version__
 
 settings = load_settings()
@@ -100,8 +99,14 @@ def _asset_jobs(session, rows: list[Asset]) -> dict[str, Job]:
     return {job.id: job for job in session.query(Job).filter(Job.id.in_(ids)).all()}
 
 
+def _voice_playback(voice: Voice) -> dict[str, Any]:
+    from .speech_policy import has_owned_reference
+    playable = (not voice.languages or "ja" in voice.languages) and has_owned_reference(voice, settings.data_dir)
+    return {"tts_available": playable, "playback_engine": tts_models.IRODORI_ENGINE if playable else None}
+
+
 def _voice_dict(voice: Voice) -> dict[str, Any]:
-    return {"id": voice.id, "name": voice.name, "source_type": voice.source_type, "languages": voice.languages or [], "engine_id": voice.engine_id, "recipe": voice.recipe or {}, "rights_confirmed": bool(voice.rights_confirmed), "created_at": moment(voice.created_at)}
+    return {"id": voice.id, "name": voice.name, "source_type": voice.source_type, "languages": voice.languages or [], "engine_id": voice.engine_id, "recipe": voice.recipe or {}, "rights_confirmed": bool(voice.rights_confirmed), "created_at": moment(voice.created_at), **_voice_playback(voice)}
 
 
 def _host_headers_present(request: Request) -> bool:
@@ -176,7 +181,7 @@ async def _prepare_task(
 def _health_item(component: dict[str, Any]) -> dict[str, Any]:
     state = str(component.get("state") or "missing")
     mapped = "ok" if state == "available" else "checking" if state == "installing" else "error" if state == "error" else "missing"
-    labels = {"core": "SonicForge core", "speech-essentials": "Speech Essentials", "gpt-sovits": "GPT-SoVITS", "game-audio": "Game Audio", "music": "Music"}
+    labels = {"core": "SonicForge core", "speech-essentials": "Speech Essentials", "tts-irodori": "Irodori-TTS", "game-audio": "Game Audio", "music": "Music"}
     detail = component.get("detail") or None
     return {"id": str(component["id"]), "label": labels.get(str(component["id"]), str(component["id"])), "state": mapped, "detail": str(detail)[:300] if detail else None}
 
@@ -399,60 +404,30 @@ async def tts_model_packs():
 
 @app.get("/addon/v1/tts/samples")
 async def tts_sample_catalog():
-    with session_factory() as session:
-        return tts_samples.catalog(session)
+    return {"samples": []}
+
+
+def _retired_tts_pack() -> HTTPException:
+    return HTTPException(status_code=410, detail={
+        "code": "retired_tts_engine",
+        "message": "GPT-SoVITS packs and samples are no longer managed here. Use Irodori-TTS. Existing files were not deleted.",
+    })
 
 
 @app.post("/addon/v1/tts/samples/{sample_id}/install")
-async def install_tts_sample(sample_id: str, body: TtsSampleInstall):
-    try:
-        with session_factory() as session:
-            voice = await tts_samples.install(
-                settings, session, sample_id, accepted_terms=body.accepted_terms
-            )
-            tts_models.set_preference(
-                session,
-                engine_id="tts.gpt-sovits",
-                model_id=tts_models.BASE_GPT_MODEL,
-                voice_id=voice.id,
-            )
-            return _voice_dict(voice)
-    except tts_samples.SampleCatalogError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+async def retired_tts_sample(sample_id: str):
+    raise _retired_tts_pack()
 
 
 @app.post("/addon/v1/tts/models/upload")
-async def upload_tts_model(file: UploadFile = File(...)):
-    try:
-        with session_factory() as session:
-            return await tts_models.install(settings, session, file)
-    except tts_models.ModelPackError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+async def retired_tts_upload():
+    raise _retired_tts_pack()
 
 
 @app.put("/addon/v1/tts/models/{model_id:path}/activate")
-async def activate_tts_model(model_id: str):
-    try:
-        with session_factory() as session:
-            current = tts_models.preferences(session)
-            return tts_models.set_preference(
-                session,
-                engine_id=current["engine_id"],
-                model_id=model_id,
-                voice_id=None,
-            )
-    except tts_models.ModelPackError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
 @app.delete("/addon/v1/tts/models/{model_id:path}")
-async def delete_tts_model(model_id: str):
-    try:
-        with session_factory() as session:
-            tts_models.delete(settings, session, model_id)
-        return {"deleted": True, "model_id": model_id}
-    except tts_models.ModelPackError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+async def retired_tts_model(model_id: str):
+    raise _retired_tts_pack()
 
 
 @app.get("/addon/v1/setup/plan")
@@ -689,46 +664,24 @@ async def list_voices():
 
 @app.post("/addon/v1/voices")
 async def create_voice(body: VoiceCreate, request: Request):
-    if body.source_type in {"clone", "trained", "imported"} and not body.rights_confirmed: raise HTTPException(status_code=400, detail={"code": "voice_rights_confirmation_required", "message": "Voice rights confirmation is required"})
-    recipe = dict(body.recipe); identity = await _host_identity(request)
-    if body.source_type == "design":
-        # 画面から作った声も、agent から作った声と同じ手順に通す。
-        #
-        # ここは以前 design_instruction を保存するだけで、見本を掴まなかった。
-        # そうすると台詞のたびに design が呼び直され、**台詞ごとに別人になる**
-        # （実測: 注文文と seed を固定して本文だけ変えると MFCC 平均の余弦が
-        # 最小 0.695 まで落ちた）。手順が二つあると、片方だけ直しても直らない。
-        summary = await _create_voice(
-            "design", body.name, list(body.languages or []),
-            {
-                "description": recipe.get("design_instruction") or recipe.get("description"),
-                "sample_text": recipe.get("sample_text"),
-                "seed": recipe.get("seed"),
-                "emotions": recipe.get("emotions"),
-                # 画面で engine を選んだ声（Irodori など）。無ければ従来どおり Qwen3-TTS。
-                "engine": body.engine_id,
-                "model": recipe.get("model"),
-            },
-            request, identity,
-        )
-        with session_factory() as session:
-            return _voice_dict(session.get(Voice, summary["voice_id"]))
-    if body.source_type == "clone":
-        # Reference audio recorded or picked in the browser is already here.
-        upload_id = recipe.pop("reference_upload", None)
-        if upload_id:
-            try: source = uploads.resolve(settings, str(upload_id))
-            except uploads.UploadError as exc: raise HTTPException(status_code=400, detail={"code": "invalid_upload", "message": str(exc)}) from exc
-            voices_dir = settings.data_dir / "voices"; voices_dir.mkdir(parents=True, exist_ok=True)
-            target = voices_dir / f"{uuid.uuid4().hex}.wav"; shutil.copyfile(source, target)
-            recipe["reference_audio"] = str(target.relative_to(settings.data_dir))
-        grant_id = recipe.pop("reference_grant", None)
-        if grant_id:
-            if identity is None: raise HTTPException(status_code=401, detail="ControlDeck grant requires Host authentication")
-            staged = await _stage_read_grant(identity, str(grant_id), max_bytes=256 * 1024 * 1024, suffix=".wav"); voices_dir = settings.data_dir / "voices"; voices_dir.mkdir(parents=True, exist_ok=True); target = voices_dir / f"{uuid.uuid4().hex}{Path(staged).suffix or '.wav'}"; Path(staged).replace(target); recipe["reference_audio"] = str(target.relative_to(settings.data_dir))
-    row = Voice(id=f"voice:{uuid.uuid4()}", name=body.name, source_type=body.source_type, languages=body.languages, engine_id=body.engine_id, recipe=recipe, rights_confirmed=body.rights_confirmed)
-    with session_factory() as session: session.add(row); session.commit(); session.refresh(row)
-    return _voice_dict(row)
+    method = body.source_type
+    recipe = body.recipe or {}
+    identity = await _host_identity(request)
+    value = {
+        "engine": body.engine_id,
+        "model": recipe.get("irodori_model") or recipe.get("model"),
+        "description": recipe.get("design_instruction") or recipe.get("description"),
+        "sample_text": recipe.get("sample_text"),
+        "seed": recipe.get("seed"),
+        "emotions": recipe.get("emotions"),
+        "upload_id": recipe.get("reference_upload"),
+        "reference_grant": recipe.get("reference_grant"),
+        "reference_text": recipe.get("reference_text"),
+        "rights_confirmed": body.rights_confirmed,
+    }
+    summary = await _create_voice(method, body.name, list(body.languages), value, request, identity)
+    with session_factory() as session:
+        return _voice_dict(session.get(Voice, summary["voice_id"]))
 
 
 @app.delete("/addon/v1/voices/{voice_id:path}")
@@ -740,14 +693,6 @@ async def delete_voice(voice_id: str):
         if isinstance(reference, str):
             target = (settings.data_dir / reference).resolve()
             if target.is_relative_to((settings.data_dir / "voices").resolve()): target.unlink(missing_ok=True)
-        current = tts_models.preferences(session)
-        if current["gpt_sovits_voice_id"] == voice_id:
-            tts_models.set_preference(
-                session,
-                engine_id=current["engine_id"],
-                model_id=current["gpt_sovits_model_id"],
-                voice_id=None,
-            )
         session.delete(row); session.commit()
     return {"deleted": True}
 
@@ -1198,7 +1143,7 @@ async def agent_generate_batch(request: Request):
     }
 
 
-VOICE_METHODS = frozenset({"preset", "design", "clone"})
+VOICE_METHODS = frozenset({"design", "clone"})
 
 
 def _voice_summary(voice: Voice) -> dict[str, Any]:
@@ -1208,12 +1153,13 @@ def _voice_summary(voice: Voice) -> dict[str, Any]:
         "preset" if voice.source_type == "built-in" else
         "design" if recipe.get("design_instruction") else "clone"
     ))
+    playback = _voice_playback(voice)
     return {
         "voice_id": voice.id,
         "name": voice.name,
         "method": method,
-        # この声を読む engine（tts.qwen3 / tts.irodori）。声は作った engine で読む。
-        "engine": voice.engine_id,
+        "engine": voice.engine_id,  # creation provenance, not the runtime route
+        **playback,
         "languages": voice.languages or [],
         "speaker": recipe.get("speaker"),
         "description": recipe.get("design_instruction"),
@@ -1237,7 +1183,7 @@ def _voice_summary(voice: Voice) -> dict[str, Any]:
         # しか無い声（感情別に作る前のもの、持ち込みの複製）は、指定しても何も
         # 起きないので効かないと言う。
         "supports_emotion": (
-            voice.source_type == "built-in" or len(recipe.get("references") or {}) > 1
+            playback["tts_available"] and len(recipe.get("references") or {}) > 1
         ),
         "created_at": moment(voice.created_at),
     }
@@ -1254,7 +1200,7 @@ async def _store_voice_reference(source: Path, suffix: str = ".wav") -> str:
 
 def _save_voice(name: str, source_type: str, languages: list[str],
                 recipe: dict[str, Any], *, rights_confirmed: bool,
-                engine_id: str = tts_models.QWEN_ENGINE) -> Voice:
+                engine_id: str = tts_models.IRODORI_ENGINE) -> Voice:
     row = Voice(
         id=f"voice:{uuid.uuid4()}", name=name, source_type=source_type,
         languages=languages, engine_id=engine_id,
@@ -1268,34 +1214,19 @@ def _save_voice(name: str, source_type: str, languages: list[str],
     return row
 
 
-VOICE_ENGINES = frozenset({tts_models.QWEN_ENGINE, tts_models.IRODORI_ENGINE})
-
-
 def _voice_engine(value: dict[str, Any], method: str, languages: list[str]) -> tuple[str, str | None]:
-    """voice/create の engine（既定は Qwen3-TTS）。Irodori は design と clone だけ・日本語だけ。
-
-    返り値は (engine, Irodori の型)。型は routing.model にそのまま渡す（worker が検証する）。
-    """
-    engine = str(value.get("engine") or tts_models.QWEN_ENGINE)
-    if engine not in VOICE_ENGINES:
-        raise HTTPException(status_code=422, detail={
-            "code": "invalid_voice_engine",
-            "message": f"engine は {', '.join(sorted(VOICE_ENGINES))} のいずれかです",
+    from .speech_policy import RETIRED_ENGINES
+    engine = str(value.get("engine") or tts_models.IRODORI_ENGINE)
+    if engine in RETIRED_ENGINES or method not in VOICE_METHODS:
+        raise HTTPException(status_code=410, detail={
+            "code": "retired_tts_engine",
+            "message": "Irodori-TTS supports design and clone; retired engines and built-in presets cannot create new voices.",
         })
+    if engine != tts_models.IRODORI_ENGINE:
+        raise HTTPException(status_code=422, detail={"code": "invalid_voice_engine", "message": "Use tts.irodori."})
+    if languages != ["ja"]:
+        raise HTTPException(status_code=422, detail={"code": "unsupported_language", "message": "Irodori-TTS voice language is Japanese (ja)."})
     model = str(value.get("model") or "").strip() or None
-    if engine == tts_models.IRODORI_ENGINE:
-        if method == "preset":
-            raise HTTPException(status_code=422, detail={
-                "code": "invalid_voice_engine",
-                "message": "Irodori には内蔵話者（preset）が無い。design か clone を選ぶ",
-            })
-        if languages != ["ja"]:
-            raise HTTPException(status_code=422, detail={
-                "code": "unsupported_language",
-                "message": "Irodori の声は日本語専用です（languages は [\"ja\"]）",
-            })
-    else:
-        model = None
     return engine, model
 
 
@@ -1305,17 +1236,6 @@ async def _create_voice(
 ) -> dict[str, Any]:
     engine, irodori_model = _voice_engine(value, method, languages)
     extra_recipe = {"irodori_model": irodori_model} if irodori_model else {}
-    if method == "preset":
-        speaker = str(value.get("speaker") or "")
-        if speaker not in voice_catalog.SPEAKER_NAMES:
-            raise HTTPException(status_code=422, detail={
-                "code": "unknown_speaker",
-                "message": "speaker は sonic.voice.list の built_in_speakers から選びます",
-            })
-        row = _save_voice(name, "built-in", languages,
-                          {"method": "preset", "speaker": speaker}, rights_confirmed=False)
-        return _voice_summary(row)
-
     if method == "clone":
         if not bool(value.get("rights_confirmed")):
             raise HTTPException(status_code=422, detail={
@@ -1323,12 +1243,6 @@ async def _create_voice(
                 "message": "人の声を複製するには rights_confirmed が要ります",
             })
         reference_text = str(value.get("reference_text") or "").strip()
-        # Irodori は見本の書き起こしを使わない（音だけで声を写す）。Qwen3 は要る。
-        if not reference_text and engine != tts_models.IRODORI_ENGINE:
-            raise HTTPException(status_code=422, detail={
-                "code": "reference_text_required",
-                "message": "参照音声の書き起こしが要ります。無いと声質が落ちます",
-            })
         grant_id = value.get("reference_grant")
         upload_id = value.get("upload_id")
         if grant_id:
@@ -1550,20 +1464,16 @@ def _drop_voice(voice_id: str) -> None:
 
 @app.post("/addon/v1/agent/voice/list")
 async def agent_voice_list(request: Request):
-    """作った声と、選べる内蔵話者を返す。
-
-    内蔵話者も返すのは、`preset` を選ぶのに名前を知っている必要があるからで
-    ある。名前を知らないまま `speaker` を書かせると、当たるまで試すことになる。
-    """
+    """List saved voices without modifying older records or their provenance."""
     del request
     with session_factory() as session:
         rows = session.query(Voice).order_by(Voice.created_at.desc()).all()
         voices = [_voice_summary(row) for row in rows]
     return {
         "voices": voices,
-        "built_in_speakers": voice_catalog.catalog(),
-        "built_in_speakers_note": voice_catalog.NON_NATIVE_NOTE,
-        "languages": list(voice_catalog.SUPPORTED_LANGUAGES),
+        "built_in_speakers": [],
+        "built_in_speakers_note": "Irodori-TTS has no named built-in speakers.",
+        "languages": ["ja"],
     }
 
 
@@ -1589,18 +1499,13 @@ async def agent_voice_delete(request: Request):
 async def agent_voice_create(request: Request):
     """キャラクターの声を作る。以後その声で喋らせる。
 
-    `design` は自然文で声を注文できるが、Qwen3-TTS の voice design には**再現性の
-    保証が無く seed も無い**。同じ注文文で呼び直しても同じ声が出るとは限らない。
-    そこで、注文した声をその場で一度喋らせて見本を掴み、以後はその見本からの
-    複製（voice clone）で回す。identity は見本の波形そのものになる。
-
-    この作りは品質の上でも良い。clone は参照音声と書き起こしが合っているほど
-    良く、書き起こしを省くと品質が落ちると公式が書いている。こちらが喋らせた
-    見本なら書き起こしが完全に一致する。
+    Irodori で見本を一度作り、以後は保存した見本で日本語を読み上げる。
     """
     identity = await _host_identity(request)
     value = _agent_arguments(await request.json())
     method = str(value.get("method") or "")
+    if method == "preset":
+        raise _retired_tts_pack()
     if method not in VOICE_METHODS:
         raise HTTPException(status_code=422, detail={
             "code": "invalid_voice_method",
@@ -1610,12 +1515,10 @@ async def agent_voice_create(request: Request):
     if not name or len(name) > 120:
         raise HTTPException(status_code=422, detail={"code": "invalid_voice_name"})
     languages = value.get("languages") or ["ja"]
-    if not isinstance(languages, list) or not all(
-        isinstance(item, str) and item in voice_catalog.SUPPORTED_LANGUAGES for item in languages
-    ):
+    if languages != ["ja"]:
         raise HTTPException(status_code=422, detail={
             "code": "unsupported_language",
-            "message": f"languages は {', '.join(voice_catalog.SUPPORTED_LANGUAGES)} から選びます",
+            "message": 'Irodori-TTS voice language is Japanese (ja).',
         })
     return await _create_voice(method, name, languages, value, request, identity)
 

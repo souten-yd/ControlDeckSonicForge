@@ -8,7 +8,7 @@
 // playwright はリポジトリ直下の node_modules（ControlDeck の frontend/node_modules への symlink）から読み、
 // ブラウザは PLAYWRIGHT_BROWSERS_PATH にあるものを使う。**`playwright install` はしない**（共有の置き場の他の版を消す）。
 // --host は、ControlDeck の橋をまねる親ページ（scripts/ui_e2e_host.html を静的に配ったもの）。渡すと埋め込みの確認も行う。
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -93,7 +93,7 @@ if (run("main")) {
   const speakRequest = page.waitForRequest((request) => request.url().endsWith("/addon/v1/tasks") && request.method() === "POST");
   await page.click("[data-form='speak'] [data-submit]");
   const speakBody = (await speakRequest).postDataJSON();
-  check("話す: エンジンを押し付けない（声と既定に任せる）", speakBody.routing.engine === null && speakBody.task === "speech.tts.synthesize");
+  check("話す: Irodori へ日本語の読み上げを送る", speakBody.routing.engine === "tts.irodori" && speakBody.content_language === "ja" && speakBody.task === "speech.tts.synthesize");
   await waitResult(page);
   check("話す: 結果に再生とダウンロードが出る", (await page.locator("[data-result] audio").count()) === 1 && (await page.locator("[data-result] button").count()) >= 2);
   await shot(page, `02-作る-話す-結果-${tag}`);
@@ -110,7 +110,11 @@ if (run("main")) {
   await page.waitForSelector("dialog[open]");
   await shot(page, `04-声を作る-シート-${tag}`, { full: false });
   await page.fill("#voice-name", "ナレーター");
+  await page.fill("#voice-instruction", "落ち着いた女性のナレーター");
+  const voiceRequest = page.waitForRequest((request) => request.url().endsWith("/addon/v1/voices") && request.method() === "POST");
   await page.click("[data-voice-save]");
+  const voiceBody = (await voiceRequest).postDataJSON();
+  check("声: 日本語 Irodori のデザインだけを設定する", voiceBody.engine_id === "tts.irodori" && voiceBody.source_type === "design" && voiceBody.languages.join() === "ja");
   await page.waitForSelector("[data-use-voice]", { timeout: 10000 });
   check("声: 作った声が一覧に出る", (await page.locator("[data-use-voice]").count()) >= 1);
   await page.click("[data-use-voice]");
@@ -294,7 +298,7 @@ for (const [width, height, scheme, locale] of !run("matrix") ? [] : [[320, 700, 
   await purpose(page, "voices");
   await page.click("[data-new-voice]");
   await page.waitForSelector("dialog[open]");
-  await page.click("dialog[open] [role='radio'] >> nth=2");
+  await page.click("dialog[open] [role='radio'] >> nth=1");
   await fits(page, `声のシート ${tag}`);
   await shot(page, `61-声を作る-複製-${tag}`, { full: false });
   await page.keyboard.press("Escape");
@@ -418,12 +422,27 @@ if (run("voices")) {
     const tag = `voices-${width}-${scheme}-${locale}`;
     const { context, page, errors } = await open({ width, height, scheme, locale });
     const names = ["First", "Second", "Keep"].map((name) => `${tag} ${name}`);
+    const form = new FormData();
+    form.append("file", new Blob([readFileSync(WAV)], { type: "audio/wav" }), "fixture.wav");
+    const { upload_id } = await api("/uploads", { method: "POST", body: form });
+    if (!upload_id) throw new Error("could not upload isolated fixture");
     const [first, second, keep] = await Promise.all(names.map((name) => api("/voices", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, source_type: "built-in", languages: ["ja"] }),
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name, source_type: "clone", languages: ["ja"], engine_id: "tts.irodori", recipe: { reference_upload: upload_id }, rights_confirmed: true }),
     })));
     if (![first, second, keep].every((voice) => voice.id)) throw new Error("could not create isolated voice fixtures");
     let rejectSecond = true;
     const attempted = [];
+    // Read-only fixture for a retained legacy preset. Its ID is never sent for deletion.
+    const retained = { ...keep, id: "voice:retired-preset-fixture", name: `${tag} Retained`, source_type: "built-in",
+      engine_id: "tts.qwen3", tts_available: false, playback_engine: null };
+    await page.route("**/addon/v1/voices", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      const data = await response.json();
+      await route.fulfill({ response, json: { ...data, voices: [...data.voices, retained] } });
+    });
+
     await page.route("**/addon/v1/voices/**", async (route) => {
       if (route.request().method() !== "DELETE") return route.continue();
       const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").pop());
@@ -440,6 +459,13 @@ if (run("voices")) {
     const checkVoice = (voice) => page.getByRole("checkbox", { name: voice.name, exact: true });
     const firstSpeak = page.locator(`[data-use-voice="${first.id}"]`);
     check(`${tag}: usual row actions visible`, await firstSpeak.isVisible());
+    check(`${tag}: retired preset remains visible but cannot synthesize`, await page.getByText(retained.name, { exact: true }).isVisible() &&
+      await page.locator("[data-retired-voice]").isVisible() && await page.locator(`[data-use-voice="${retained.id}"]`).count() === 0);
+    await purpose(page, "speak");
+    check(`${tag}: only compatible voices can be selected in Speak`, await page.locator(`#speak-voice option[value="${first.id}"]`).count() === 1 &&
+      await page.locator(`#speak-voice option[value="${retained.id}"]`).count() === 0);
+    await purpose(page, "voices");
+
     await select.click();
     check(`${tag}: no selection, no deletion`, await deleteSelected.isDisabled());
     await checkVoice(first).focus();

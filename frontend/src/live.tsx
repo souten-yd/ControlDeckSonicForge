@@ -3,14 +3,14 @@ import {
   Badge, Button, Card, Checkbox, Chips, createStore, describeError, ErrorNotice, Field, formatClock, formatDateTime, List, ListItem,
   Notice, Row, Select, Sheet, Stack, t, TextArea, TextInput, useLocale,
 } from "@forge/kit";
-import { api, encodeId, host } from "./api";
+import { api, encodeId, host, isSpeakableVoice } from "./api";
 import { encodeAudioFrame, FRAME_HEADER_BYTES, HOST_CAPTURE_RATE, hostCaptureAvailable, micErrorText, pcmToWav, startHostCapture, stopHostCapture } from "./audio";
 import { LANGUAGES } from "./constants";
 import { SetupGate } from "./shared";
 import { app } from "./state";
 
 const languageOptions = () => LANGUAGES.map((id) => ({ value: id as string, label: id === "auto" ? t("fk.auto") : t(`language.${id}`) }));
-const voiceOptions = () => [{ value: "", label: t("speak.voiceAuto") }, ...app.get().voices.map((item) => ({ value: item.id, label: item.name }))];
+const voiceOptions = () => [{ value: "", label: t("speak.voiceAuto") }, ...app.get().voices.filter(isSpeakableVoice).map((item) => ({ value: item.id, label: item.name }))];
 
 /* ── 会議 ─────────────────────────────────────────────────────────────────
    マイクの取得と PCM の送出はここで完結させる。edge_protocol の 18 byte ヘッダに
@@ -407,7 +407,7 @@ function startChat(): void {
   chatRuntime.socket = socket;
   socket.onopen = () => socket.send(JSON.stringify({
     type: "hello",
-    session: { preset: "voice-chat", source_language: "auto", response_language: "auto", tts_enabled: true, voice_id: value.voiceId || null, system_prompt: value.persona.trim() || t("chat.personaDefault") },
+    session: { preset: "voice-chat", source_language: "auto", response_language: "auto", tts_enabled: true, voice_id: app.get().voices.some((voice) => voice.id === value.voiceId && isSpeakableVoice(voice)) ? value.voiceId : null, system_prompt: value.persona.trim() || t("chat.personaDefault") },
   }));
   socket.onmessage = handleChatMessage;
   socket.onerror = () => chat.set({ error: t("fk.error.network") });
@@ -471,6 +471,7 @@ export function ChatPanel() {
           <Stack>
             <h3 className="fk-h3">{t("chat.title")}</h3>
             <p className="fk-hint">{value.connected ? t("chat.turnHint") : t("chat.hint")}</p>
+            <p className="fk-hint">{t("chat.irodoriOnly")}</p>
             {!host.isConnected() && <Notice tone="warn">{t("chat.needsHost")}</Notice>}
             {!value.connected && (
               <>

@@ -138,8 +138,15 @@ def wav_mono_pcm(path: Path, target_rate: int) -> bytes:
         source_rate = stream.getframerate()
         frames = stream.getnframes()
         raw = stream.readframes(frames)
-    if width != 2 or channels not in {1, 2}:
-        raise EdgeProtocolError("live output requires 16-bit mono/stereo PCM WAV")
+    if width not in {2, 3} or channels not in {1, 2}:
+        raise EdgeProtocolError("live output requires 16- or 24-bit mono/stereo PCM WAV")
+    if width == 3:
+        # Irodori writes full-depth PCM. The wire format stays signed PCM16:
+        # retain the upper two little-endian bytes of each signed sample.
+        pcm16 = bytearray(len(raw) // 3 * 2)
+        pcm16[::2] = raw[1::3]
+        pcm16[1::2] = raw[2::3]
+        raw = pcm16
     samples = array("h")
     samples.frombytes(raw)
     if struct.pack("=H", 1) != struct.pack("<H", 1):

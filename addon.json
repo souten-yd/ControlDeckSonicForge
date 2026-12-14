@@ -159,7 +159,7 @@
       },
       {
         "id": "sonic.voice.list",
-        "label": "List voices, their emotions and the built-in speakers",
+        "label": "List saved voices and available Japanese playback",
         "endpoint": "/addon/v1/agent/voice/list",
         "schema_path": "/schemas/voice-list-request.json",
         "permission": "workflows.run"

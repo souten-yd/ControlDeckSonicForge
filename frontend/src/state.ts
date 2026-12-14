@@ -2,7 +2,7 @@ import { createEventSocket, createStore, describeError, t, toast, type JobView }
 import {
   api, encodeId, host,
   type Asset, type Capabilities, type Credentials, type Job, type ModelCatalog,
-  type SetupStatus, type TtsModel, type TtsPreferences, type TtsSample, type Voice,
+  type SetupStatus, type Voice,
 } from "./api";
 import { CAPABILITY_COMPONENT, LIBRARY_FILTERS, LIBRARY_PAGE_SIZE, type PurposeId, type View } from "./constants";
 
@@ -15,9 +15,6 @@ export interface AppState {
   setup: SetupStatus | null;
   setupError: unknown;
   models: ModelCatalog | null;
-  tts: TtsPreferences | null;
-  ttsModels: TtsModel[];
-  ttsSamples: TtsSample[];
   credentials: Credentials | null;
   voices: Voice[];
   voicesLoaded: boolean;
@@ -40,7 +37,7 @@ export interface AppState {
 
 export const app = createStore<AppState>({
   view: "create", purpose: "speak", ready: false, socketOpen: false,
-  capabilities: null, setup: null, setupError: null, models: null, tts: null, ttsModels: [], ttsSamples: [],
+  capabilities: null, setup: null, setupError: null, models: null,
   credentials: null, voices: [], voicesLoaded: false, jobs: [], jobsLoaded: false, jobsError: null,
   recent: [], assets: [], assetsLoaded: false, assetsLoading: false, assetsError: null,
   libraryCursor: null, libraryFilter: "all", stage: {}, exportAssetId: "", detailAssetId: "",
@@ -135,14 +132,6 @@ export async function loadSetup(): Promise<void> {
 export async function loadModels(): Promise<void> {
   try { app.set({ models: await api.get<ModelCatalog>("/models") }); } catch { /* 詳細の選択肢が出ないだけ */ }
 }
-export async function loadTts(): Promise<void> {
-  try {
-    const [tts, models, samples] = await Promise.all([
-      api.get<TtsPreferences>("/tts/preferences"), api.get<{ models: TtsModel[] }>("/tts/models"), api.get<{ samples: TtsSample[] }>("/tts/samples"),
-    ]);
-    app.set({ tts, ttsModels: models.models || [], ttsSamples: samples.samples || [] });
-  } catch { /* 声の画面で改めて知らせる */ }
-}
 export async function loadVoices(): Promise<void> {
   try {
     const data = await api.get<{ voices: Voice[] }>("/voices");
@@ -196,7 +185,7 @@ function settleFinished(before: Job[], after: Job[]): void {
     // ホストの中ではホストの通知に任せる（見ている画面の仕事は知らせない決まりはホストが持つ）。
     if (host.isConnected()) host.notify(text, job.state === "succeeded" ? "success" : "error", job.id);
     else if (document.hidden || app.get().view !== "create") toast(text, job.state === "succeeded" ? undefined : "danger");
-    if (job.task === "system.setup") { void loadSetup(); void loadCapabilities(); void loadModels(); void loadTts(); }
+    if (job.task === "system.setup") { void loadSetup(); void loadCapabilities(); void loadModels(); }
   }
   if (finished) { void loadRecent(); if (app.get().assetsLoaded) void loadAssets(); }
 }
@@ -237,7 +226,7 @@ export async function loadAssets(options: { append?: boolean } = {}): Promise<vo
 }
 
 export async function reloadAll(): Promise<void> {
-  const work = [loadSetup(), loadCapabilities(), loadModels(), loadTts(), loadVoices(), loadJobs(), loadRecent()];
+  const work = [loadSetup(), loadCapabilities(), loadModels(), loadVoices(), loadJobs(), loadRecent()];
   if (app.get().assetsLoaded || app.get().view === "library") work.push(loadAssets());
   await Promise.allSettled(work);
   app.set({ ready: true });

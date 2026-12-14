@@ -8,6 +8,7 @@ from .host.client import HostApiError
 from .jobs import HostedExecution
 from .live_chunking import SpeakableTextChunker
 from .live_runtime import LiveTurnRunner, LiveTurnTiming
+from .live_workers import UNSUPPORTED_TTS_LANGUAGE
 from .pipeline_runtime import PipelineValue
 from .pipeline_schema import LiveSessionCreate, PipelineStage
 from .workers import WorkerError, WorkerResult
@@ -40,7 +41,7 @@ def install_live_streaming_extensions() -> None:
         emit,
         emit_audio,
         timing: LiveTurnTiming | None = None,
-    ) -> tuple[str, WorkerResult, dict[str, Any], Path | None]:
+    ) -> tuple[str, WorkerResult | None, dict[str, Any] | None, Path | None]:
         identity = await self.host_session.identity()
         if identity is None:
             raise WorkerError("ControlDeck Host AI is required for streaming voice")
@@ -57,10 +58,13 @@ def install_live_streaming_extensions() -> None:
             await emit(
                 {"type": "turn.response_text", "job_id": job_id, "text": text}
             )
+            if not self._can_speak(session, tts_stage, text):
+                await emit({"type": "turn.speech.skipped", "job_id": job_id, "reason": UNSUPPORTED_TTS_LANGUAGE})
+                return text, None, None, None
             request = self.runtime._worker_request(
                 tts_stage, PipelineValue(kind="text", text=text)
             )
-            request = self.jobs._resolve_voice(request)
+            request = self.jobs._resolve_voice(self.jobs._apply_tts_preferences(request))
 
             async def progress(fraction: float, message: str) -> None:
                 await self.jobs._set(
@@ -88,6 +92,7 @@ def install_live_streaming_extensions() -> None:
         text_parts: list[str] = []
         fallback_chunks: list[str] = []
         sequential_fallback = False
+        skipped_chunks = False
 
         async def produce_text() -> None:
             async for event in self.host_client.ai_stream(
@@ -122,20 +127,23 @@ def install_live_streaming_extensions() -> None:
             await text_queue.put(None)
 
         async def synthesize() -> None:
-            nonlocal sequential_fallback
+            nonlocal sequential_fallback, skipped_chunks
             index = 0
             while True:
                 chunk = await text_queue.get()
                 if chunk is None:
                     await audio_queue.put(None)
                     return
+                if not self._can_speak(session, tts_stage, chunk):
+                    skipped_chunks = True
+                    continue
                 if sequential_fallback:
                     fallback_chunks.append(chunk)
                     continue
                 request = self.runtime._worker_request(
                     tts_stage, PipelineValue(kind="text", text=chunk)
                 )
-                request = self.jobs._resolve_voice(request)
+                request = self.jobs._resolve_voice(self.jobs._apply_tts_preferences(request))
                 chunk_index = index
 
                 async def progress(fraction: float, message: str) -> None:
@@ -252,7 +260,7 @@ def install_live_streaming_extensions() -> None:
                     request = self.runtime._worker_request(
                         tts_stage, PipelineValue(kind="text", text=chunk)
                     )
-                    request = self.jobs._resolve_voice(request)
+                    request = self.jobs._resolve_voice(self.jobs._apply_tts_preferences(request))
 
                     async def fallback_progress(
                         fraction: float, message: str, *, chunk_index: int = index
@@ -294,8 +302,8 @@ def install_live_streaming_extensions() -> None:
                     deliver_audio(fallback_audio),
                     name=f"sonicforge-sequential-audio-{job_id}",
                 )
-        elif not generated:
-            raise WorkerError("streaming LLM produced no speakable TTS chunks")
+        if skipped_chunks:
+            await emit({"type": "turn.speech.skipped", "job_id": job_id, "reason": UNSUPPORTED_TTS_LANGUAGE})
 
         await emit(
             {
@@ -314,6 +322,8 @@ def install_live_streaming_extensions() -> None:
                     if exc.status_code not in {404, 409, 503}:
                         raise
 
+        if not generated:
+            return response_text, None, None, None
         merged: Path | None = None
         if session.save_output_audio:
             from .live_runtime import _concat_wavs

@@ -21,6 +21,7 @@ from .live_session_resources import LiveSessionResources
 from .pipeline_schema import AudioFormat, EdgeDeviceDescriptor, PipelineStage
 from .streaming_text import speech_chunks
 from .workers import WorkerError
+from .live_workers import UNSUPPORTED_TTS_LANGUAGE, can_speak_japanese
 
 
 MAX_HELLO_BYTES = 64 * 1024
@@ -108,7 +109,10 @@ def _stages(hello: LiveV2Hello) -> list[PipelineStage]:
         hello.preset == "meeting" and hello.target_language is not None
     ):
         values.append(PipelineStage(id="llm", kind="host.ai.text"))
-    if hello.tts_enabled and hello.preset in {"voice-chat", "translate"}:
+    if (
+        hello.tts_enabled and hello.preset in {"voice-chat", "translate"}
+        and (hello.target_language or hello.response_language) != "en"
+    ):
         values.append(
             PipelineStage(
                 id="tts",
@@ -278,6 +282,7 @@ def create_live_v2_router(base) -> APIRouter:
                     "input_format": input_format.model_dump(mode="json"),
                     "output_format": output_format.model_dump(mode="json"),
                     "meeting_id": meeting_id,
+                    "tts_enabled": resources.has_tts,
                     "worker_stats": resources.worker_stats(),
                     "ai_residency_held": bool(resources.ai_hold and resources.ai_hold.held),
                 }
@@ -349,7 +354,13 @@ def create_live_v2_router(base) -> APIRouter:
                 assert resources is not None
                 sequence = 0
                 sample_clock = 0
-                for index, chunk in enumerate(chunks):
+                index = 0
+                for chunk in chunks:
+                    if not base.settings.enable_fake_worker and not can_speak_japanese(
+                        chunk, hello.target_language or hello.response_language
+                    ):
+                        await send_json({"type": "speech.skipped", "reason": UNSUPPORTED_TTS_LANGUAGE})
+                        continue
                     request = {
                         "task": "speech.tts.synthesize",
                         "input": {"text": chunk, "voice_id": hello.voice_id},
@@ -381,6 +392,7 @@ def create_live_v2_router(base) -> APIRouter:
                         sequence=sequence,
                         sample_clock=sample_clock,
                     )
+                    index += 1
                     try:
                         result.output_path.unlink()
                         result.output_path.parent.rmdir()
@@ -410,8 +422,10 @@ def create_live_v2_router(base) -> APIRouter:
                     ):
                         response_text, chunks = await llm_stream_text(transcript)
                     llm_done = time.monotonic()
-                    if hello.tts_enabled and chunks:
+                    if resources.has_tts and chunks:
                         await synthesize_chunks(chunks)
+                    elif hello.tts_enabled and chunks and (hello.target_language or hello.response_language) == "en":
+                        await send_json({"type": "speech.skipped", "reason": UNSUPPORTED_TTS_LANGUAGE})
                     completed = time.monotonic()
                     item = {
                         "job_id": job_id,

@@ -19,19 +19,16 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
-from . import tts_models
 from .capabilities import _state
 from .config import Settings
 from .workers import ACEMUSIC_ENGINE
+from .speech_policy import SUPERTONIC_ENGINE, SUPERTONIC_REPO
 from .setup import (
     ACEMUSIC_LICENSE_ID,
     ACEMUSIC_MODEL,
     ACEMUSIC_MODEL_URL,
     ACEMUSIC_SITE,
     KOTOBA_WHISPER,
-    QWEN_CUSTOM_VOICE,
-    QWEN_VOICE_DESIGN,
-    GPT_SOVITS_MODEL,
     IRODORI_TTS,
     MOSS_SFX,
     STABLE_AUDIO_SMALL_SFX,
@@ -41,7 +38,7 @@ from .setup import (
 # task -> (component that must be installed, model ids in the order to offer)
 TASK_MODELS: dict[str, tuple[str, tuple[str, ...]]] = {
     "speech.asr.transcribe": ("speech-essentials", (KOTOBA_WHISPER, WHISPER_TURBO)),
-    "speech.tts.synthesize": ("speech-essentials", (QWEN_CUSTOM_VOICE, QWEN_VOICE_DESIGN)),
+    "speech.tts.synthesize": ("tts-irodori", (IRODORI_TTS,)),
     "audio.sfx.generate": ("game-audio", (STABLE_AUDIO_SMALL_SFX,)),
     "audio.ambience.generate": ("game-audio", (STABLE_AUDIO_SMALL_SFX,)),
     "music.generate": ("music", (ACEMUSIC_MODEL,)),
@@ -51,7 +48,7 @@ TASK_MODELS: dict[str, tuple[str, tuple[str, ...]]] = {
 # asking for a free-text engine id nobody can guess.
 TASK_ENGINE: dict[str, str] = {
     "speech.asr.transcribe": "asr.whisper",
-    "speech.tts.synthesize": "tts.qwen3",
+    "speech.tts.synthesize": "tts.irodori",
     "audio.sfx.generate": "audio.stable-audio-3",
     "audio.ambience.generate": "audio.stable-audio-3",
     "music.generate": ACEMUSIC_ENGINE,
@@ -63,6 +60,14 @@ ACEMUSIC_ENGINE_ID = ACEMUSIC_ENGINE
 
 # 出所の表示（ライセンスの第 3 節）。ACE Music を使う画面・結果に出す。画面はこれを読む。
 ENGINE_ATTRIBUTION: dict[str, dict[str, str]] = {
+    SUPERTONIC_ENGINE: {
+        "text": "Supertonic 3 (Supertone)",
+        "url": "https://huggingface.co/supertone-oss-archive/supertonic-3",
+        "model": SUPERTONIC_REPO,
+        "model_url": "https://huggingface.co/supertone-oss-archive/supertonic-3",
+        "license": "OpenRAIL-M",
+        "license_id": "supertonic-3-openrail-m",
+    },
     ACEMUSIC_ENGINE_ID: {
         "text": "ACE Music",
         "url": ACEMUSIC_SITE,
@@ -74,7 +79,7 @@ ENGINE_ATTRIBUTION: dict[str, dict[str, str]] = {
 }
 
 OPTIONAL_ENGINES: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
-    "speech.tts.synthesize": (("tts.irodori", "tts-irodori", (IRODORI_TTS,)),),
+    "speech.tts.synthesize": ((SUPERTONIC_ENGINE, "tts-supertonic", (SUPERTONIC_REPO,)),),
     "audio.sfx.generate": (("audio.moss-sfx", "sfx-moss", (MOSS_SFX,)),),
     "audio.ambience.generate": (("audio.moss-sfx", "sfx-moss", (MOSS_SFX,)),),
 }
@@ -110,38 +115,14 @@ def model_document(
             }
             if engine_id in ENGINE_ATTRIBUTION:
                 item["attribution"] = ENGINE_ATTRIBUTION[engine_id]
+            if engine_id == SUPERTONIC_ENGINE:
+                item["languages"] = ["en"]
+                item["built_in_voice"] = "F1"
             optional.append(item)
-        if optional and task != "speech.tts.synthesize":
-            entry["engines"] = [
-                {"id": TASK_ENGINE[task], "installed": ready, "models": entry["models"]},
-                *optional,
-            ]
-        if task == "speech.tts.synthesize":
-            gpt_ready = fake_enabled or bool(
-                settings
-                and (settings.runtime_dir / "speech-gpt-sovits-rocm/bin/python").is_file()
-                and (settings.models_dir / "gpt-sovits/sonicforge-gpt-sovits.json").is_file()
-            )
-            gpt_models = (
-                [
-                    {"id": item["id"], "installed": gpt_ready}
-                    for item in tts_models.model_document(settings, session)["models"]
-                ]
-                if settings
-                else [{"id": GPT_SOVITS_MODEL, "installed": gpt_ready}]
-            )
-            entry["engines"] = [
-                {
-                    "id": "tts.qwen3",
-                    "installed": ready,
-                    "models": entry["models"],
-                },
-                {
-                    "id": "tts.gpt-sovits",
-                    "installed": gpt_ready,
-                    "models": gpt_models,
-                },
-                *optional,
-            ]
+        if optional:
+            primary = {"id": TASK_ENGINE[task], "installed": ready, "models": entry["models"]}
+            if task == "speech.tts.synthesize":
+                primary["languages"] = ["ja"]
+            entry["engines"] = [primary, *optional]
         tasks.append(entry)
     return {"tasks": tasks}

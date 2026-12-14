@@ -102,23 +102,23 @@ def test_prefetch_refuses_an_unpinned_snapshot(env, monkeypatch, tmp_path):
     assert value[0]["source"].endswith(setup_mod.MOSS_SFX)
 
 
-def test_new_engines_are_used_only_when_chosen(env, monkeypatch):
+def test_sfx_keeps_its_default_and_tts_requires_irodori(env, monkeypatch):
     monkeypatch.setenv("SONICFORGE_ENABLE_FAKE", "0")
     settings = load_settings()
     for runtime_id in ("game-audio-cpu", "speech-rocm"):
         _fake_runtime(settings, runtime_id)
     assert route(settings, "audio.sfx.generate", "auto")[0] == "audio.stable-audio-3"
-    assert route(settings, "speech.tts.synthesize", "ja")[0] == "tts.qwen3"
+    assert route(settings, "speech.asr.transcribe", "en")[0] == "asr.whisper"
     with pytest.raises(WorkerError, match="setup: sfx-moss"):
         route(settings, "audio.sfx.generate", "auto", MOSS_SFX_ENGINE)
     with pytest.raises(WorkerError, match="setup: tts-irodori"):
-        route(settings, "speech.tts.synthesize", "ja", IRODORI_ENGINE)
+        route(settings, "speech.tts.synthesize", "ja")
 
     _fake_runtime(settings, "sfx-moss-rocm")
     _fake_runtime(settings, "tts-irodori-rocm")
     engine, _python, script = route(settings, "audio.ambience.generate", "auto", MOSS_SFX_ENGINE)
     assert engine == MOSS_SFX_ENGINE and script.name == "worker.py" and script.parent.name == "moss_sfx"
-    engine, _python, script = route(settings, "speech.tts.synthesize", "ja", IRODORI_ENGINE)
+    engine, _python, script = route(settings, "speech.tts.synthesize", "ja")
     assert engine == IRODORI_ENGINE and script.parent.name == "irodori_tts"
     # 選ばなければ既定のまま
     assert route(settings, "audio.sfx.generate", "auto")[0] == "audio.stable-audio-3"
@@ -169,8 +169,9 @@ def test_model_catalog_offers_the_new_engines(env):
     assert sfx_engines[MOSS_SFX_ENGINE]["installed"] is True
     assert sfx_engines["audio.stable-audio-3"]["installed"] is False
     assert tasks["audio.sfx.generate"]["engine"] == "audio.stable-audio-3"
-    tts_engines = {item["id"]: item for item in tasks["speech.tts.synthesize"]["engines"]}
-    assert tts_engines[IRODORI_ENGINE]["installed"] is False
+    tts = tasks["speech.tts.synthesize"]
+    assert tts["engine"] == IRODORI_ENGINE and tts["installed"] is False
+    assert {x["id"]: x["languages"] for x in tts["engines"]} == {IRODORI_ENGINE: ["ja"], "tts.supertonic": ["en"]}
 
 
 def test_irodori_uses_the_saved_voice_sample_and_japanese_captions_only():

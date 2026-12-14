@@ -12,8 +12,8 @@ from . import setup as setup_service
 
 
 SETUP_PROFILES = tuple(setup_service.PROFILE_COMPONENTS)
-SETUP_COMPONENTS = ("speech-essentials", "gpt-sovits", "game-audio", "music")
-ACCEPTABLE_TERMS = (setup_service.STABILITY_TERMS, setup_service.ACEMUSIC_LICENSE_ID)
+SETUP_COMPONENTS = tuple(component for component in setup_service.STATUS_COMPONENTS if component != "core")
+ACCEPTABLE_TERMS = (setup_service.STABILITY_TERMS, setup_service.ACEMUSIC_LICENSE_ID, setup_service.SUPERTONIC_TERMS)
 
 # ACE Music v1 Flash の出所（Community License 第 3 節: CLI は help か version に名前とアドレスを出す）。
 ATTRIBUTION = (

@@ -2,7 +2,7 @@
   "api_version": "2",
   "id": "sonic-forge",
   "name": "SonicForge",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Japanese and English speech, game audio and music generation",
   "publisher": "souten-yd",
   "requires": {
@@ -159,7 +159,7 @@
       },
       {
         "id": "sonic.voice.list",
-        "label": "List voices, their emotions and the built-in speakers",
+        "label": "List saved voices and available Japanese playback",
         "endpoint": "/addon/v1/agent/voice/list",
         "schema_path": "/schemas/voice-list-request.json",
         "permission": "workflows.run"

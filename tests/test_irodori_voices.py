@@ -130,19 +130,19 @@ def test_voice_create_design_with_irodori_saves_an_irodori_voice(env):
         assert [v["engine"] for v in listed if v["voice_id"] == body["voice_id"]] == ["tts.irodori"]
 
 
-def test_voice_create_default_stays_qwen3(env):
-    """engine を渡さない従来の呼び方は、これまでどおり Qwen3-TTS の声になる。"""
+def test_voice_create_defaults_to_irodori(env):
+    """engine を指定しなくても Irodori を使用する。"""
     module = _app()
     with TestClient(module.app) as c:
         body = _create(c, name="従来", method="design", languages=["ja"], description="落ち着いた女性").json()
-        assert body["engine"] == "tts.qwen3"
+        assert body["engine"] == "tts.irodori"
 
 
 def test_irodori_voice_rejects_unsupported_combinations(env):
     module = _app()
     with TestClient(module.app) as c:
         preset = _create(c, name="x", method="preset", speaker="Ono_Anna", languages=["ja"], engine="tts.irodori")
-        assert preset.status_code == 422 and preset.json()["detail"]["code"] == "invalid_voice_engine"
+        assert preset.status_code == 410 and preset.json()["detail"]["code"] == "retired_tts_engine"
         english = _create(c, name="x", method="design", languages=["en"], engine="tts.irodori", description="a voice")
         assert english.status_code == 422 and english.json()["detail"]["code"] == "unsupported_language"
         both = _create(c, name="x", method="design", languages=["ja", "en"], engine="tts.irodori", description="声")
@@ -159,9 +159,10 @@ def test_irodori_clone_needs_audio_and_rights_but_not_a_transcript(env):
         # 書き起こし無しでも「書き起こしが要る」とは断られない（次の関門＝見本の音の無さで断られる）
         no_audio = _create(c, name="x", method="clone", languages=["ja"], engine="tts.irodori", rights_confirmed=True)
         assert no_audio.json()["detail"]["code"] == "reference_audio_required"
-        # Qwen3 は従来どおり書き起こしが要る
-        qwen = _create(c, name="x", method="clone", languages=["ja"], rights_confirmed=True)
-        assert qwen.json()["detail"]["code"] == "reference_text_required"
+        retired = _create(c, name="x", method="clone", languages=["ja"],
+                          engine="tts.qwen3", rights_confirmed=True)
+        assert retired.status_code == 410
+        assert retired.json()["detail"]["code"] == "retired_tts_engine"
 
 
 def test_irodori_model_of_a_voice_follows_it_into_generation(env):

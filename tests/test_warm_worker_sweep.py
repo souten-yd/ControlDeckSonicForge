@@ -47,12 +47,12 @@ def test_a_worker_in_the_middle_of_a_request_is_not_swept():
 
 def test_a_worker_that_finished_long_ago_is_still_swept():
     """遊休を抱え続ける理由は無い。31.9GiB のカードでは、他の枠を削るだけになる。"""
-    key = ("tts.qwen3", ("x",), "{}")
+    key = ("tts.irodori", ("x",), "{}")
     workers._warm[key] = _Proc()
     workers._warm_used_at[key] = 0.0
     try:
         retired = asyncio.run(workers.retire_idle_workers(now=workers.WARM_IDLE_SEC * 10))
-        assert retired == ["tts.qwen3"]
+        assert retired == ["tts.irodori"]
         assert key not in workers._warm
     finally:
         workers._warm.pop(key, None)

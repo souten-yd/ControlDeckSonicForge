@@ -290,6 +290,8 @@ class PipelineRuntime:
     ) -> tuple[PipelineValue, dict[str, Any], WorkerResult, dict[str, Any]]:
         request = self._worker_request(stage, value)
         if stage.kind == "speech.tts":
+            request = self.jobs._apply_tts_preferences(request)
+            self.jobs._require_synthesis_route(request)
             request = self.jobs._resolve_voice(request)
 
         lease_renew: asyncio.Task | None = None

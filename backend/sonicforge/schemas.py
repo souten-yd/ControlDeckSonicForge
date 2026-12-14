@@ -118,7 +118,7 @@ class TaskRequest(BaseModel):
             batch_id = self.input.get("batch_id")
             if not isinstance(batch_id, str) or not batch_id.startswith("loc:"):
                 raise ValueError("localization batch requires input.batch_id")
-            locales = self.input.get("locales", ["ja", "en"])
+            locales = self.input.get("locales", ["ja"])
             if (
                 not isinstance(locales, list)
                 or not locales
@@ -307,11 +307,12 @@ class SetupApplyRequest(BaseModel):
         "speech-check",
         "sfx-moss",
         "tts-irodori",
+        "tts-supertonic",
         "hq-audio",
     ] = "speech-essentials"
     components: list[
         Literal["speech-essentials", "gpt-sovits", "game-audio", "music",
-                "speech-check", "sfx-moss", "tts-irodori"]
+                "speech-check", "sfx-moss", "tts-irodori", "tts-supertonic"]
     ] = Field(default_factory=list, max_length=8)
     accepted_terms: list[str] = Field(default_factory=list, max_length=16)
 
@@ -333,9 +334,9 @@ class VoiceCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     source_type: Literal[
         "built-in", "clone", "trained", "design", "imported"
-    ] = "built-in"
+    ] = "clone"
     languages: list[Literal["ja", "en"]] = Field(
-        default_factory=lambda: ["ja", "en"], min_length=1, max_length=2
+        default_factory=lambda: ["ja"], min_length=1, max_length=2
     )
     engine_id: str | None = Field(default=None, max_length=120)
     recipe: dict[str, Any] = Field(default_factory=dict)
@@ -363,11 +364,6 @@ class VoiceCreate(BaseModel):
                 or re.fullmatch(UPLOAD_PATTERN, upload) is None
             ):
                 raise ValueError("reference_upload must be an upload reference")
-            if self.engine_id == "tts.gpt-sovits" and not str(
-                self.recipe.get("reference_text") or ""
-            ).strip():
-                raise ValueError("GPT-SoVITS sample voice requires reference_text")
-
         return self
 
 

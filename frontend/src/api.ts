@@ -31,15 +31,16 @@ export interface Asset {
 }
 export interface Voice {
   id: string; name: string; source_type: string; languages: string[]; engine_id: string | null;
+  tts_available?: boolean; playback_engine?: "tts.irodori" | null;
   recipe: Record<string, unknown>; rights_confirmed: boolean; created_at: string | null;
 }
+// Old responses may not include the additive compatibility flag. Only trust the known Irodori path in that case.
+export const isSpeakableVoice = (voice: Voice): boolean => voice.tts_available ?? voice.engine_id === "tts.irodori";
+
 export interface Capability { id: string; state: string; reason?: string | null; reason_code?: string | null; features?: Record<string, unknown> }
 export interface Capabilities { api_version?: string; service?: { id?: string; version?: string; state?: string }; capabilities: Capability[] }
 export interface SetupStatus { state: string; components: { id: string; state: string }[] }
 export interface ModelCatalog { tasks: { task: string; engine: string; installed: boolean; models: { id: string; installed: boolean }[]; engines?: { id: string; installed: boolean; models: { id: string }[] }[] }[] }
-export interface TtsPreferences { engine_id: string; gpt_sovits_model_id: string | null; gpt_sovits_voice_id: string | null }
-export interface TtsModel { id: string; name: string; license_id?: string; size_bytes?: number | null; built_in: boolean; active: boolean; has_reference?: boolean }
-export interface TtsSample { id: string; name: string; language: string; source_url: string; terms_url: string; credit: string; reference_text: string; install_mode: "local_file" | "managed_download"; installed_voice_id: string | null }
 export interface SetupPlan { profile: string; backend?: string; platform?: string; free_bytes?: number; required_bytes_estimate?: number; warnings?: string[]; blockers?: string[] }
 export interface Credentials { huggingface_token_set: boolean; gated_models: { repo: string; component: string; url: string }[] }
 export interface DeliveryProfile { id: string; label: string; extension: string; mime_type: string; purpose: string }

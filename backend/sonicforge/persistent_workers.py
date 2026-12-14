@@ -14,6 +14,7 @@ from .workers import (
     WorkerResult,
     _close_process_transport,
     _terminate,
+    _worker_environment,
     route,
 )
 
@@ -87,9 +88,7 @@ class PersistentWorker:
         if engine_id == "external":
             raise WorkerError("external command workers are not persistent-session capable")
         env = {
-            **os.environ,
-            "PYTHONPATH": str(self.settings.repo_root),
-            "HF_HOME": str(self.settings.models_dir / "huggingface"),
+            **_worker_environment(self.settings, engine_id),
             "SONICFORGE_PERSISTENT_WORKER": "1",
             **_visible_device_env(self.device_id),
         }

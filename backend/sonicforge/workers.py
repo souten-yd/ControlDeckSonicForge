@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable
 
 from .config import Settings
+from .speech_policy import IRODORI_ENGINE, SUPERTONIC_ENGINE, SUPERTONIC_RUNTIME_ID
 
 logger = logging.getLogger(__name__)
 
@@ -44,8 +45,6 @@ class WorkerError(RuntimeError):
     pass
 
 
-# 選んだときだけ使う高品質の engine。既定の道（Qwen3-TTS・Stable Audio）は変えない。
-IRODORI_ENGINE = "tts.irodori"  # tts_models.IRODORI_ENGINE と同じ
 MOSS_SFX_ENGINE = "audio.moss-sfx"
 # ACE Music v1 Flash。音楽の唯一の engine（0.13.0 で ACE-Step を消した）。
 ACEMUSIC_ENGINE = "music.acemusic-v1-flash"
@@ -63,46 +62,26 @@ def route(
     language: str,
     routing_engine: str | None = None,
 ) -> tuple[str, Path, Path]:
-    del language
-    if settings.enable_fake_worker or routing_engine == "fake":
+    if settings.enable_fake_worker:
         return (
             "fake",
             Path(sys.executable),
             settings.repo_root / "worker_packs/fake/worker.py",
         )
     if task == "speech.tts.synthesize":
-        if routing_engine == IRODORI_ENGINE:
-            py = _runtime_python(settings, "tts-irodori-rocm")
+        if routing_engine == SUPERTONIC_ENGINE or (routing_engine is None and language == "en"):
+            py = _runtime_python(settings, SUPERTONIC_RUNTIME_ID)
             if not py:
-                raise WorkerError("Irodori-TTS runtime is not installed (setup: tts-irodori)")
-            return (
-                IRODORI_ENGINE,
-                py,
-                settings.repo_root / "worker_packs/irodori_tts/worker.py",
-            )
-        if routing_engine == "tts.gpt-sovits":
-            py = _runtime_python(settings, "speech-gpt-sovits-rocm")
-            if not py:
-                raise WorkerError("GPT-SoVITS runtime is not installed")
-            return (
-                "tts.gpt-sovits",
-                py,
-                settings.repo_root / "worker_packs/gpt_sovits/worker.py",
-            )
-        py = _runtime_python(settings, "speech-rocm") or _runtime_python(
-            settings, "speech-cpu"
-        )
+                raise WorkerError("Supertonic English runtime is not installed (setup: tts-supertonic)")
+            return (SUPERTONIC_ENGINE, py, settings.repo_root / "worker_packs/supertonic_tts/worker.py")
+        if routing_engine not in {None, IRODORI_ENGINE}:
+            raise WorkerError("Unsupported speech engine; use tts.irodori or tts.supertonic")
+        py = _runtime_python(settings, "tts-irodori-rocm")
         if not py:
-            raise WorkerError("Speech Essentials is not installed")
-        return (
-            "tts.qwen3",
-            py,
-            settings.repo_root / "worker_packs/qwen_tts/worker.py",
-        )
+            raise WorkerError("Irodori-TTS runtime is not installed (setup: tts-irodori)")
+        return (IRODORI_ENGINE, py, settings.repo_root / "worker_packs/irodori_tts/worker.py")
     if task == "speech.asr.transcribe":
-        py = _runtime_python(settings, "speech-rocm") or _runtime_python(
-            settings, "speech-cpu"
-        )
+        py = _runtime_python(settings, "speech-asr-rocm") or _runtime_python(settings, "speech-asr-cpu") or _runtime_python(settings, "speech-rocm") or _runtime_python(settings, "speech-cpu")
         if not py:
             raise WorkerError("Speech Essentials is not installed")
         return (
@@ -203,7 +182,6 @@ def _worker_environment(
         "PYTHONPATH": str(settings.repo_root),
         "HF_HOME": str(settings.models_dir / "huggingface"),
         "XDG_CACHE_HOME": str(settings.cache_dir),
-        "SONICFORGE_GPT_SOVITS_ROOT": str(settings.models_dir / "gpt-sovits"),
     }
     if engine_id == ACEMUSIC_ENGINE:
         # service と曲の置き場・設定は SonicForge の cache の中に閉じる（利用者の ~/.config や
@@ -220,7 +198,12 @@ def _worker_environment(
         })
         # 他の engine 向けの値が service へ漏れないように。
         env.pop("ACEMUSIC_HOST", None)
-    if engine_id in {"audio.stable-audio-3", "tts.gpt-sovits", IRODORI_ENGINE, MOSS_SFX_ENGINE}:
+    if engine_id == SUPERTONIC_ENGINE:
+        env["SONICFORGE_SUPERTONIC_MODEL_DIR"] = str(settings.models_dir / "supertonic-3")
+        env["HIP_VISIBLE_DEVICES"] = ""
+        env["ROCR_VISIBLE_DEVICES"] = ""
+        env["CUDA_VISIBLE_DEVICES"] = ""
+    if engine_id in {"audio.stable-audio-3", IRODORI_ENGINE, SUPERTONIC_ENGINE, MOSS_SFX_ENGINE}:
         # Provisioning downloads complete snapshots before atomic activation.
         # Generation is cache-only so metadata probes cannot turn an installed
         # pack into a network/authentication failure, and provisioning
@@ -296,7 +279,7 @@ async def _stderr_tail(stream: asyncio.StreamReader | None) -> bytes:
 # 45 秒の曲で約 19 秒。続けて頼まれるなら起動のほうが圧倒的に重いので、抱える。ただし常駐の
 # 間は約 16 GiB を握るので、誰も使わない時間（WARM_IDLE_SEC）が続いたら降ろし、
 # 場所が要るとき（release_idle_now）にも降ろす。降ろすときは worker が service を止める。
-_WARM_ENGINES = frozenset({"tts.qwen3", "tts.gpt-sovits", "asr.whisper", IRODORI_ENGINE, ACEMUSIC_ENGINE})
+_WARM_ENGINES = frozenset({"asr.whisper", IRODORI_ENGINE, SUPERTONIC_ENGINE, ACEMUSIC_ENGINE})
 # batch のあいだだけ抱える engine。ここに載せてよいのは、1 要求 1 応答で次を待つ
 # ように書かれた worker だけである。`external` は運用者が差し替える任意の
 # コマンドで、次の要求を待つ保証が無いので入れない（待てば応答が来ないまま
@@ -394,8 +377,6 @@ async def retire_warm_workers() -> None:
 _ENGINE_VRAM_ESTIMATE: dict[str, int] = {
     # 2026-12-12 実測（R9700）: service が温まった状態で約 16.4 GiB（起動中の山は 27.8 GiB）。
     ACEMUSIC_ENGINE: 17 * 1024**3,
-    "tts.qwen3": 2 * 1024**3,
-    "tts.gpt-sovits": 3 * 1024**3,
     "tts.style-bert-vits2": 2 * 1024**3,
     "audio.stable-audio-3": 3 * 1024**3,
     "asr.whisper": 2 * 1024**3,

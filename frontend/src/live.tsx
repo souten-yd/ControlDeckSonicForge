@@ -3,14 +3,14 @@ import {
   Badge, Button, Card, Checkbox, Chips, createStore, describeError, ErrorNotice, Field, formatClock, formatDateTime, List, ListItem,
   Notice, Row, Select, Sheet, Stack, t, TextArea, TextInput, useLocale,
 } from "@forge/kit";
-import { api, encodeId, host } from "./api";
+import { api, encodeId, host, isSpeakableVoice } from "./api";
 import { encodeAudioFrame, FRAME_HEADER_BYTES, HOST_CAPTURE_RATE, hostCaptureAvailable, micErrorText, pcmToWav, startHostCapture, stopHostCapture } from "./audio";
 import { LANGUAGES } from "./constants";
 import { SetupGate } from "./shared";
 import { app } from "./state";
 
 const languageOptions = () => LANGUAGES.map((id) => ({ value: id as string, label: id === "auto" ? t("fk.auto") : t(`language.${id}`) }));
-const voiceOptions = () => [{ value: "", label: t("speak.voiceAuto") }, ...app.get().voices.map((item) => ({ value: item.id, label: item.name }))];
+const voiceOptions = () => [{ value: "", label: t("speak.voiceAuto") }, ...app.get().voices.filter(isSpeakableVoice).map((item) => ({ value: item.id, label: item.name }))];
 
 /* ── 会議 ─────────────────────────────────────────────────────────────────
    マイクの取得と PCM の送出はここで完結させる。edge_protocol の 18 byte ヘッダに
@@ -294,8 +294,8 @@ export function MeetingPanel() {
    パイプラインを毎ターン叩くと、そのたびに文字起こしと読み上げのモデルを読み込んで捨てる。
    sonic-live/2 は worker を会話の間ずっと常駐させたまま話し続けられるので、そちらへ繋ぐ。 */
 interface Turn { role: "you" | "ai"; text: string; state: "progress" | "final" }
-interface ChatState { connected: boolean; connecting: boolean; mode: "idle" | "listening" | "thinking" | "speaking"; error: string; turns: Turn[]; persona: string; voiceId: string }
-const chat = createStore<ChatState>({ connected: false, connecting: false, mode: "idle", error: "", turns: [], persona: "", voiceId: "" });
+interface ChatState { connected: boolean; connecting: boolean; mode: "idle" | "listening" | "thinking" | "speaking"; error: string; speechNotice: string; turns: Turn[]; persona: string; voiceId: string }
+const chat = createStore<ChatState>({ connected: false, connecting: false, mode: "idle", error: "", speechNotice: "", turns: [], persona: "", voiceId: "" });
 const chatRuntime: {
   socket: WebSocket | null; hostCapture: boolean; sequence: number; clock: number; autoResume: boolean; turnToken: number;
   vad: { speechMs: number; silenceMs: number; heard: boolean }; audioChunk: { rate: number; parts: Int16Array[] } | null; playQueue: Promise<void>;
@@ -345,7 +345,7 @@ function listenForSpeech(): void {
 /* 話し終わりを見つけたら、そこで区切って聞くのをやめる。返事の音を自分のマイクが拾って会話が自分に反応し続けるのを防ぐ。 */
 function commitTurn(): void {
   if (chat.get().mode !== "listening") return;
-  chat.set({ mode: "thinking" });
+  chat.set({ mode: "thinking", speechNotice: "" });
   if (chatRuntime.socket?.readyState === WebSocket.OPEN) chatRuntime.socket.send(JSON.stringify({ type: "input.commit" }));
 }
 
@@ -378,6 +378,10 @@ function handleChatMessage(event: MessageEvent): void {
   } else if (message.type === "llm.final" || message.type === "reply.final") {
     if (last && last.role === "ai") chat.set({ turns: [...turns.slice(0, -1), { role: "ai", text: message.text || last.text, state: "final" }] });
     else chat.set({ turns: [...turns, { role: "ai", text: message.text || "", state: "final" }] });
+  } else if (message.type === "speech.skipped") {
+    const key = message.reason === "english_saved_voice_unavailable" ? "chat.textSavedVoice"
+      : message.reason === "supertonic_unavailable" ? "chat.textNeedsEnglish" : "chat.textLanguage";
+    chat.set({ speechNotice: t(key) });
   } else if (message.type === "turn.complete") {
     /* 返事の音は生成しながら届くので、turn.complete の時点ではまだ鳴り終わっていない。鳴り終わってから
        聞き耳に戻さないと、自分の返事を自分で拾って会話が止まらなくなる。 */
@@ -400,14 +404,14 @@ function startChat(): void {
   if (value.connected || value.connecting) return;
   // 必要なのは ControlDeck の LLM であって、特定の URL ではない。橋が繋がっているかで判断する。
   if (!host.isConnected()) { chat.set({ error: t("chat.needsHost") }); return; }
-  chat.set({ error: "", connecting: true, turns: [] });
+  chat.set({ error: "", speechNotice: "", connecting: true, turns: [] });
   const target = api.socket("/addon/v2/live/ws");
   const socket = target.protocols ? new WebSocket(target.url, target.protocols) : new WebSocket(target.url);
   socket.binaryType = "arraybuffer";
   chatRuntime.socket = socket;
   socket.onopen = () => socket.send(JSON.stringify({
     type: "hello",
-    session: { preset: "voice-chat", source_language: "auto", response_language: "auto", tts_enabled: true, voice_id: value.voiceId || null, system_prompt: value.persona.trim() || t("chat.personaDefault") },
+    session: { preset: "voice-chat", source_language: "auto", response_language: "auto", tts_enabled: true, voice_id: app.get().voices.some((voice) => voice.id === value.voiceId && isSpeakableVoice(voice)) ? value.voiceId : null, system_prompt: value.persona.trim() || t("chat.personaDefault") },
   }));
   socket.onmessage = handleChatMessage;
   socket.onerror = () => chat.set({ error: t("fk.error.network") });
@@ -471,6 +475,8 @@ export function ChatPanel() {
           <Stack>
             <h3 className="fk-h3">{t("chat.title")}</h3>
             <p className="fk-hint">{value.connected ? t("chat.turnHint") : t("chat.hint")}</p>
+            <p className="fk-hint">{t("chat.speechLanguages")}</p>
+            {value.speechNotice && <p className="fk-hint" role="status">{value.speechNotice}</p>}
             {!host.isConnected() && <Notice tone="warn">{t("chat.needsHost")}</Notice>}
             {!value.connected && (
               <>

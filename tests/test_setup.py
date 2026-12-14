@@ -5,7 +5,7 @@ import pytest
 
 from sonicforge import setup
 from sonicforge.config import ensure_directories, load_settings
-from sonicforge.db import make_session_factory
+from sonicforge.db import SetupComponent, make_session_factory
 
 
 def test_runtime_bootstrap_uses_host_python_in_frozen_bundle(monkeypatch):
@@ -29,15 +29,12 @@ def test_setup_plan_and_idempotent_apply(env, monkeypatch):
     factory = make_session_factory(settings)
     plan = setup.plan(settings, "speech-essentials")
     assert plan["components"][0]["id"] == "speech-essentials"
-    assert plan["components"][0]["models"] == [
-        setup.QWEN_CUSTOM_VOICE,
-        setup.QWEN_CLONE_BASE,
-        setup.QWEN_VOICE_DESIGN,
-        setup.KOTOBA_WHISPER,
-        setup.WHISPER_TURBO,
+    assert plan["components"][0]["models"] == [setup.KOTOBA_WHISPER, setup.WHISPER_TURBO]
+    assert plan["components"][0]["runtime_ids"] == ["speech-asr-rocm"]
+    assert plan["components"][1]["id"] == "tts-irodori"
+    assert plan["components"][1]["models"] == [
+        setup.IRODORI_TTS, setup.IRODORI_CODEC, setup.IRODORI_TOKENIZER,
     ]
-    assert setup.QWEN_VOICE_DESIGN == "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
-    assert plan["components"][0]["runtime_ids"] == ["speech-rocm"]
 
     with factory() as session:
         first = asyncio.run(setup.apply(settings, session, "speech-essentials"))
@@ -50,16 +47,82 @@ def test_setup_plan_and_idempotent_apply(env, monkeypatch):
     assert second["components"][0]["installed"]
 
 
-def test_gpt_sovits_has_a_separate_setup_profile(env, monkeypatch):
+@pytest.mark.parametrize(("profile", "components"), [
+    ("gpt-sovits", None),
+    ("custom", ["gpt-sovits"]),
+    ("custom", ["gpt-sovits", "speech-essentials"]),
+])
+def test_retired_gpt_sovits_setup_does_not_install(env, monkeypatch, profile, components):
     settings = load_settings()
     ensure_directories(settings)
     monkeypatch.setattr(setup, "detect_backend", lambda: "rocm")
+    old = settings.runtime_dir / "speech-gpt-sovits-rocm"
+    old.mkdir()
+    sentinel = old / "preserve.txt"
+    sentinel.write_text("rollback", encoding="utf-8")
+    factory = make_session_factory(settings)
+    with factory() as session:
+        session.add(SetupComponent(id="gpt-sovits", state="available", detail={"legacy": True}))
+        session.commit()
+        plan = setup.plan(settings, profile, components)
+        assert plan["components"] == []
+        assert plan["blockers"][0].startswith("tts_engine_retired:")
+        assert not any(c["id"] == "gpt-sovits" for c in setup.status(session)["components"])
+        with pytest.raises(setup.SetupError, match="tts_engine_retired"):
+            asyncio.run(setup.apply(settings, session, profile, components))
+        assert session.get(SetupComponent, "gpt-sovits").detail == {"legacy": True}
+    assert sentinel.read_text(encoding="utf-8") == "rollback"
 
-    plan = setup.plan(settings, "gpt-sovits")
 
-    assert plan["components"][0]["id"] == "gpt-sovits"
-    assert plan["components"][0]["runtime_ids"] == ["speech-gpt-sovits-rocm"]
-    assert plan["components"][0]["models"] == [setup.GPT_SOVITS_MODEL]
+@pytest.mark.parametrize(("backend", "profile", "explicit"), [
+    ("cpu", "speech-essentials", None),
+    ("rocm", "cpu-essentials", None),
+    ("rocm", "speech-essentials", ["speech-essentials"]),
+])
+def test_asr_setup_remains_separate_from_gpu_tts(env, monkeypatch, backend, profile, explicit):
+    monkeypatch.setattr(setup, "detect_backend", lambda: backend)
+    settings = load_settings()
+    ensure_directories(settings)
+    specs = setup.runtime_specs(settings, profile, explicit)
+    assert len(specs) == 1
+    asr = specs[0]
+    assert asr.component == "speech-essentials"
+    assert asr.runtime_id == ("speech-asr-rocm" if explicit else "speech-asr-cpu")
+    assert asr.prefetch_models == (setup.KOTOBA_WHISPER, setup.WHISPER_TURBO)
+    assert "qwen-tts" not in asr.requirements.read_text(encoding="utf-8")
+    with make_session_factory(settings)() as session:
+        assert asyncio.run(setup.apply(settings, session, profile, explicit))["components"][0]["installed"]
+
+
+def test_asr_switch_keeps_old_runtime_and_readiness_if_staging_fails(env, monkeypatch):
+    monkeypatch.setattr(setup, "detect_backend", lambda: "rocm")
+    settings = load_settings()
+    ensure_directories(settings)
+    factory = make_session_factory(settings)
+    old_bin = settings.runtime_dir / "speech-rocm" / "bin"
+    old_bin.mkdir(parents=True)
+    old_python = old_bin / "python"
+    old_python.write_text("previous release", encoding="utf-8")
+    with factory() as session:
+        session.add(SetupComponent(
+            id="speech-essentials", state="available", detail={"runtime_id": "speech-rocm"},
+        ))
+        session.commit()
+
+    async def fail(_settings, _spec):
+        with factory() as session:
+            assert setup.status(session)["state"] == "available"
+        raise setup.SetupError("fixture download failed")
+
+    with monkeypatch.context() as context:
+        context.setattr(setup, "_build_runtime", fail)
+        with factory() as session, pytest.raises(setup.SetupError, match="fixture download failed"):
+            asyncio.run(setup.apply(settings, session, "custom", ["speech-essentials"]))
+            assert session.get(SetupComponent, "speech-essentials").detail == {"runtime_id": "speech-rocm"}
+    with factory() as session:
+        result = asyncio.run(setup.apply(settings, session, "custom", ["speech-essentials"]))
+        assert result["components"][0]["runtime_id"] == "speech-asr-rocm"
+    assert old_python.read_text(encoding="utf-8") == "previous release"
 
 
 def test_game_audio_plan_prefetches_gated_small_sfx_after_terms(env):

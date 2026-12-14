@@ -14,7 +14,8 @@ from .host.residency import (
     renew_ai_hold,
 )
 from .jobs import HostedExecution, JobManager
-from .persistent_workers import PersistentSpeechWorkers
+from .persistent_workers import PersistentSpeechWorkers, PersistentWorker
+from .live_workers import ENGLISH_TTS_ENGINE, prepare_live_tts_request, execute_live_tts
 from .pipeline_schema import PipelineStage
 from .workers import ProgressCallback, WorkerError, WorkerResult
 
@@ -49,6 +50,7 @@ class LiveSessionResources:
         self.ai_hold: AiResidencyHold | None = None
         self.ai_heartbeat: asyncio.Task | None = None
         self.workers: PersistentSpeechWorkers | None = None
+        self._tts_workers: dict[str | None, PersistentWorker] = {}
         self._closed = False
 
     @property
@@ -68,24 +70,18 @@ class LiveSessionResources:
             await self._start_ai_hold()
 
         asr_device: str | None = None
-        tts_device: str | None = None
         if self.identity is not None and (self.has_asr or self.has_tts):
             await self._ensure_host_job()
             if self.has_asr:
                 asr_device = await self._acquire_speech_lease("asr")
-            if self.has_tts:
-                tts_device = await self._acquire_speech_lease("tts")
 
         if self.has_asr or self.has_tts:
             self.workers = PersistentSpeechWorkers(
                 self.jobs.settings,
                 asr_device=asr_device,
-                tts_device=tts_device,
             )
             if self.has_asr:
                 await self.workers.asr.start()
-            if self.has_tts:
-                await self.workers.tts.start()
 
     async def _ensure_host_job(self) -> None:
         if self.identity is None or self.host_job_id is not None:
@@ -114,13 +110,13 @@ class LiveSessionResources:
             }
         return {
             "task": "speech.tts.synthesize",
-            "content_language": "auto",
-            "routing": {"engine": None, "model": None, "device": "auto"},
+            "content_language": "ja",
+            "routing": {"engine": "tts.irodori", "model": None, "device": "auto"},
         }
 
-    async def _acquire_speech_lease(self, kind: str) -> str | None:
+    async def _acquire_speech_lease(self, kind: str, request: dict | None = None) -> str | None:
         assert self.identity is not None and self.host_job_id is not None
-        request = self._request_for(kind)
+        request = request if request is not None else self._request_for(kind)
         if not self.jobs._gpu_required(request):
             return None
         if "resources.acquire" not in self.identity.granted_capabilities:
@@ -181,9 +177,21 @@ class LiveSessionResources:
     ) -> WorkerResult:
         if self.workers is None or not self.has_tts:
             raise WorkerError("live TTS worker is not available")
+        request = prepare_live_tts_request(request, fake=self.jobs.settings.enable_fake_worker)
         request = self.jobs._apply_tts_preferences(request)
         request = self.jobs._resolve_voice(request)
-        return await self.workers.tts.execute(request, work_dir, progress)
+        engine = (request.get("routing") or {}).get("engine")
+        worker = self._tts_workers.get(engine)
+        if worker is None:
+            device = None
+            if self.identity is not None and engine != ENGLISH_TTS_ENGINE:
+                device = await self._acquire_speech_lease("tts", request)
+            worker = PersistentWorker(
+                self.jobs.settings, task="speech.tts.synthesize",
+                language=request["content_language"], routing_engine=engine, device_id=device,
+            )
+            self._tts_workers[engine] = worker
+        return await execute_live_tts(request, worker.execute, work_dir, progress)
 
     def worker_stats(self) -> dict[str, dict[str, int]]:
         if self.workers is None:
@@ -194,8 +202,8 @@ class LiveSessionResources:
                 "requests": self.workers.asr.request_count,
             },
             "tts": {
-                "process_starts": self.workers.tts.start_count,
-                "requests": self.workers.tts.request_count,
+                "process_starts": sum(worker.start_count for worker in self._tts_workers.values()),
+                "requests": sum(worker.request_count for worker in self._tts_workers.values()),
             },
         }
 
@@ -268,6 +276,10 @@ class LiveSessionResources:
         if self.workers is not None:
             await self.workers.close()
             self.workers = None
+
+        for tts_worker in self._tts_workers.values():
+            await tts_worker.close()
+        self._tts_workers.clear()
 
         for lease in reversed(self.leases):
             if lease.renew_task is not None:

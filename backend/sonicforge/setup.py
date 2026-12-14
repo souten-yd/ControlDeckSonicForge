@@ -21,27 +21,42 @@ from .db import SetupComponent
 
 PROFILE_COMPONENTS = {
     "speech-essentials": ["speech-essentials"],
-    "gpt-sovits": ["gpt-sovits"],
+    # 旧 setup API・CLI の入力を判別し、廃止理由を明示できるよう残す。
+    "gpt-sovits": [],
     "game-audio": ["game-audio"],
     # 音楽は ACE Music v1 Flash だけ（0.13.0 で ACE-Step を消した）。
     "music": ["music"],
-    "full-studio": ["speech-essentials", "gpt-sovits", "game-audio", "music", "speech-check"],
+    "full-studio": ["speech-essentials", "game-audio", "music", "speech-check"],
     # 読み上げの後の検査（日本語 ASR とかなの照合）。CPU だけで動く。
     "speech-check": ["speech-check"],
-    # 高品質の追加の部品。どれも GPU（ROCm）で動かし、既定の道（Qwen3-TTS・
-    # Stable Audio）は変えない。選んだときだけ使う。
+    # ROCm の TTS は Irodori。MOSS-SFX は必要なときに追加する。
     "sfx-moss": ["sfx-moss"],
     "tts-irodori": ["tts-irodori"],
+    # English synthesis is a separate opt-in so automatic Japanese/ASR provision does not accept terms.
+    "tts-supertonic": ["tts-supertonic"],
     "hq-audio": ["sfx-moss", "tts-irodori", "speech-check"],
     "cpu-essentials": ["speech-essentials"],
     "custom": [],
 }
 
 STABILITY_TERMS = "stability-ai-community-license"
-QWEN_CUSTOM_VOICE = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
-QWEN_CLONE_BASE = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
-QWEN_VOICE_DESIGN = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
-GPT_SOVITS_MODEL = "lj1995/GPT-SoVITS"
+SUPERTONIC_TERMS = "supertonic-3-openrail-m"
+SUPERTONIC_RUNTIME_ID = "tts-supertonic-cpu"
+SUPERTONIC_MODEL = "supertone-oss-archive/supertonic-3"
+SUPERTONIC_REVISION = "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+SUPERTONIC_LICENSE_URL = f"https://huggingface.co/{SUPERTONIC_MODEL}/blob/{SUPERTONIC_REVISION}/LICENSE"
+# Official archived snapshot; only the English default style, required ONNX data,
+# and license. These size/hash pairs also bound writes even with no Content-Length.
+SUPERTONIC_FILES: dict[str, tuple[int, str]] = {
+    "LICENSE": (15007, "0d944a9110fed9a9602d60e0423a272903e7bd21ab060490774efc77c2275e9f"),
+    "onnx/duration_predictor.onnx": (3700147, "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db"),
+    "onnx/text_encoder.onnx": (36416150, "c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff"),
+    "onnx/tts.json": (8253, "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09"),
+    "onnx/unicode_indexer.json": (277676, "9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f"),
+    "onnx/vector_estimator.onnx": (256534781, "883ac868ea0275ef0e991524dc64f16b3c0376efd7c320af6b53f5b780d7c61c"),
+    "onnx/vocoder.onnx": (101424195, "085de76dd8e8d5836d6ca66826601f615939218f90e519f70ee8a36ed2a4c4ba"),
+    "voice_styles/F1.json": (292046, "bbdec6ee00231c2c742ad05483df5334cab3b52fda3ba38e6a07059c4563dbc2"),
+}
 KOTOBA_WHISPER = "kotoba-tech/kotoba-whisper-v2.0"
 WHISPER_TURBO = "openai/whisper-large-v3-turbo"
 STABLE_AUDIO_SMALL_SFX = "stabilityai/stable-audio-3-small-sfx"
@@ -207,7 +222,6 @@ class RuntimeSpec:
     prefetch_models: tuple[str, ...] = ()
     engine_models: tuple[str, ...] = ()
     required_terms: tuple[str, ...] = ()
-    model_preparer: Path | None = None
     # pip + venv の既定の組み立てでは作れない runtime の組み立て方（"acemusic" = uv・Python 3.14・
     # vLLM の ROCm 版・Rust の実行ファイル・重み）。
     installer: str | None = None
@@ -283,56 +297,39 @@ def detect_backend() -> str:
     return "cpu"
 
 
+def _retired_setup_reason(profile: str, explicit: list[str] | None) -> str | None:
+    if profile == "gpt-sovits" or "gpt-sovits" in (explicit or ()):
+        return "tts_engine_retired: GPT-SoVITS is no longer available; use tts-irodori for Japanese speech synthesis"
+    return None
+
+
 def runtime_specs(
     settings: Settings, profile: str, explicit: list[str] | None = None
 ) -> list[RuntimeSpec]:
-    components = list(explicit or PROFILE_COMPONENTS.get(profile, []))
     backend = detect_backend()
+    if _retired_setup_reason(profile, explicit):
+        return []
+    components = list(explicit or PROFILE_COMPONENTS.get(profile, []))
+    # 既定の導入・更新では、ROCm 機だけ Irodori も用意する。CPU では Whisper
+    # 単独の導入をブロックしない。明示されたコンポーネントは勝手に増やさない。
+    if not explicit and backend == "rocm" and profile in {"speech-essentials", "full-studio"}:
+        components.append("tts-irodori")
     specs: list[RuntimeSpec] = []
 
     if "speech-essentials" in components:
-        runtime_id = "speech-rocm" if backend == "rocm" else "speech-cpu"
+        asr_backend = "rocm" if backend == "rocm" and profile != "cpu-essentials" else "cpu"
+        # 旧 speech-rocm / speech-cpu を書き替えないので、直前のバージョンへ
+        # ロールバックでき、既存の共有 Whisper モデルも同じ場所から使える。
+        runtime_id = f"speech-asr-{asr_backend}"
         specs.append(
             RuntimeSpec(
                 "speech-essentials",
                 runtime_id,
                 settings.repo_root / "runtimes" / runtime_id / "requirements.txt",
-                # Runtime + all models exposed by initial Speech/Voices UI.
-                # This remains an intentionally conservative free-space estimate.
-                18_000_000_000,
-                smoke_imports=("torch", "qwen_tts", "transformers"),
-                prefetch_models=(
-                    QWEN_CUSTOM_VOICE,
-                    QWEN_CLONE_BASE,
-                    QWEN_VOICE_DESIGN,
-                    KOTOBA_WHISPER,
-                    WHISPER_TURBO,
-                ),
-            )
-        )
-    if "gpt-sovits" in components and backend == "rocm":
-        specs.append(
-            RuntimeSpec(
-                "gpt-sovits",
-                "speech-gpt-sovits-rocm",
-                settings.repo_root
-                / "runtimes"
-                / "speech-gpt-sovits-rocm"
-                / "requirements.txt",
-                8_000_000_000,
-                extra_install=("pyopenjtalk==0.4.1",),
-                smoke_imports=("torch", "torchaudio", "soundfile"),
-                # 英語の読み付けは g2p_en を通り、そこが NLTK の品詞タグと
-                # 発音辞書を要る。入っていないと日本語だけ通って英語が
-                # worker_failed で落ちる（実機で起きた。NLTK 3.8.2 で
-                # averaged_perceptron_tagger が _eng へ改名されており、旧名
-                # だけがある機械では見つからない）。
-                nltk_resources=("averaged_perceptron_tagger_eng", "cmudict"),
-                engine_models=(GPT_SOVITS_MODEL,),
-                model_preparer=settings.repo_root
-                / "worker_packs"
-                / "gpt_sovits"
-                / "prepare.py",
+                # Whisper 2 本と runtime の展開時の余裕を含む。
+                12_000_000_000,
+                smoke_imports=("torch", "transformers"),
+                prefetch_models=(KOTOBA_WHISPER, WHISPER_TURBO),
             )
         )
 
@@ -398,6 +395,20 @@ def runtime_specs(
             )
         )
 
+    if "tts-supertonic" in components:
+        specs.append(
+            RuntimeSpec(
+                "tts-supertonic",
+                SUPERTONIC_RUNTIME_ID,
+                settings.repo_root / "runtimes" / SUPERTONIC_RUNTIME_ID / "requirements.txt",
+                1_500_000_000,
+                smoke_imports=("onnxruntime", "supertonic"),
+                prefetch_models=(SUPERTONIC_MODEL,),
+                required_terms=(SUPERTONIC_TERMS,),
+                installer="supertonic",
+            )
+        )
+
     if "tts-irodori" in components:
         specs.append(
             RuntimeSpec(
@@ -417,7 +428,7 @@ def runtime_specs(
 # GPU でだけ確かめた部品。CPU でも import はできるが、速さも出来も測っていない。
 GPU_ONLY_COMPONENTS = frozenset({"sfx-moss", "tts-irodori", "music"})
 STATUS_COMPONENTS = (
-    "core", "speech-essentials", "gpt-sovits", "game-audio", "music", "sfx-moss", "tts-irodori",
+    "core", "speech-essentials", "game-audio", "music", "sfx-moss", "tts-irodori", "tts-supertonic",
     "speech-check",
 )
 
@@ -427,8 +438,6 @@ def _blockers(specs: list[RuntimeSpec]) -> list[str]:
     for spec in specs:
         if not spec.requirements.is_file():
             result.append(f"missing runtime requirements: {spec.runtime_id}")
-        if spec.component == "gpt-sovits" and detect_backend() != "rocm":
-            result.append("GPT-SoVITS currently requires the Linux ROCm route")
         if spec.component in GPU_ONLY_COMPONENTS and detect_backend() != "rocm":
             result.append(f"{spec.component} currently requires the Linux ROCm route")
         if spec.component == "music" and shutil.which("git") is None:
@@ -515,6 +524,15 @@ def plan(
     specs = runtime_specs(settings, profile, explicit)
     free = shutil.disk_usage(settings.data_dir).free
     terms = sorted({term for spec in specs for term in spec.required_terms})
+    warnings = []
+    if any(spec.component == "music" for spec in specs):
+        warnings.append(
+            "ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community License "
+            f"({ACEMUSIC_MODEL_URL}); the screens that use it link to {ACEMUSIC_SITE}. "
+            "Its output may not be used to train other models."
+        )
+    if SUPERTONIC_TERMS in terms:
+        warnings.append(f"Supertonic 3 fixed English voice is subject to OpenRAIL-M, including Attachment A: {SUPERTONIC_LICENSE_URL}")
     components: list[dict] = []
     for spec in specs:
         existing = next((item for item in components if item["id"] == spec.component), None)
@@ -542,16 +560,8 @@ def plan(
         "free_bytes": free,
         "required_bytes_estimate": sum(s.estimated_bytes for s in specs),
         "components": components,
-        "warnings": (
-            [
-                "ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community License "
-                f"({ACEMUSIC_MODEL_URL}); the screens that use it link to {ACEMUSIC_SITE}. "
-                "Its output may not be used to train other models."
-            ]
-            if any(s.component == "music" for s in specs)
-            else []
-        ),
-        "blockers": _blockers(specs),
+        "warnings": warnings,
+        "blockers": ([reason] if (reason := _retired_setup_reason(profile, explicit)) else _blockers(specs)),
         "terms": terms,
     }
 
@@ -624,9 +634,9 @@ def _fingerprint(spec: RuntimeSpec) -> str:
         if model in MODEL_REVISIONS:
             h.update(b"@")
             h.update(MODEL_REVISIONS[model].encode())
-    if spec.model_preparer:
-        h.update(b"\0preparer\0")
-        h.update(spec.model_preparer.read_bytes())
+    if spec.installer == "supertonic":
+        h.update(SUPERTONIC_REVISION.encode())
+        h.update(json.dumps(SUPERTONIC_FILES, sort_keys=True).encode())
     if spec.installer == "acemusic":
         # この runtime は uv が取る Python 3.14 で、核の Python には依らない。核の Python が変わるたびに
         # 20GB を作り直さない。作り方を決める固定値は入れる。
@@ -743,34 +753,6 @@ async def _prefetch_models(
     return value
 
 
-async def _prepare_engine_models(
-    settings: Settings,
-    python: Path,
-    spec: RuntimeSpec,
-    env: dict[str, str],
-) -> list[dict]:
-    if (
-        not spec.engine_models
-        or os.environ.get("SONICFORGE_SETUP_SKIP_MODEL_PREFETCH") == "1"
-    ):
-        return []
-    if spec.model_preparer:
-        raw = await _run_process(
-            [str(python), str(spec.model_preparer), str(settings.models_dir / "gpt-sovits")],
-            env=env,
-            capture=True,
-        )
-        for line in reversed(raw.splitlines()):
-            try:
-                value = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(value, list):
-                return value
-        raise SetupError("GPT-SoVITS model preparation returned invalid metadata")
-    raise SetupError(f"unsupported engine model preparation: {spec.component}")
-
-
 def _reusable_runtime(settings: Settings, spec: RuntimeSpec) -> dict | None:
     """同じ fingerprint の runtime が既に入っていれば、その記録を返す（作り直さない＝新しい容量は要らない）。"""
     active = settings.runtime_dir / spec.runtime_id
@@ -781,7 +763,13 @@ def _reusable_runtime(settings: Settings, spec: RuntimeSpec) -> dict | None:
         value = json.loads(metadata_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    return value if isinstance(value, dict) and value.get("fingerprint") == _fingerprint(spec) else None
+    if not isinstance(value, dict) or value.get("fingerprint") != _fingerprint(spec):
+        return None
+    if spec.installer == "supertonic" and not settings.setup_test_mode:
+        root = _supertonic_model_dir(settings)
+        if not _verified_supertonic_models(root):
+            return None
+    return value
 
 
 async def _provision_pip_runtime(
@@ -800,13 +788,16 @@ async def _provision_pip_runtime(
         await _run_process([str(python), "-c", code, *spec.smoke_imports], env=env)
     await _fetch_nltk_resources(python, spec, env)
     try:
-        models = await _prefetch_models(settings, python, spec, env)
+        models = (
+            await _install_supertonic_models(settings)
+            if spec.installer == "supertonic"
+            else await _prefetch_models(settings, python, spec, env)
+        )
     except SetupError as exc:
         hint = _gated_repo_hint(spec, str(exc))
         if hint is None:
             raise
         raise SetupError(hint) from exc
-    models.extend(await _prepare_engine_models(settings, python, spec, env))
     return models
 
 
@@ -851,6 +842,74 @@ def _sha256_of(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _supertonic_model_dir(settings: Settings) -> Path:
+    owned_root = settings.data_dir.resolve()
+    root = settings.models_dir / "supertonic-3"
+    if root.resolve() != owned_root / "models" / "supertonic-3":
+        raise SetupError("Supertonic model directory must stay inside SonicForge storage")
+    return root
+
+
+def _verified_supertonic_models(root: Path) -> bool:
+    try:
+        for name, (size, digest) in SUPERTONIC_FILES.items():
+            target = root / name
+            if target.resolve() != root.resolve() / name:
+                return False
+            if not target.is_file() or target.stat().st_size != size or _sha256_of(target) != digest:
+                return False
+        return True
+    except (OSError, RuntimeError):
+        return False
+
+
+async def _download_supertonic_file(client, name: str, path: Path, size: int, sha256: str) -> None:
+    # All path components here come from the constant manifest, not request parameters.
+    url = f"https://huggingface.co/{SUPERTONIC_MODEL}/resolve/{SUPERTONIC_REVISION}/{name}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    written = 0
+    async with client.stream("GET", url) as response:
+        response.raise_for_status()
+        with path.open("xb") as out:
+            async for chunk in response.aiter_bytes(1024 * 1024):
+                written += len(chunk)
+                if written > size:
+                    raise SetupError(f"Supertonic artifact exceeds expected size: {name}")
+                digest.update(chunk)
+                out.write(chunk)
+    if written != size or digest.hexdigest() != sha256:
+        raise SetupError(f"Supertonic artifact does not match the pinned digest: {name}")
+
+
+async def _install_supertonic_models(settings: Settings) -> list[dict]:
+    import httpx
+
+    target = _supertonic_model_dir(settings)
+    # Never replace an existing unknown tree containing unverified data or symlinks.
+    if target.exists() or target.is_symlink():
+        if not await asyncio.to_thread(_verified_supertonic_models, target):
+            raise SetupError("Existing Supertonic model directory did not verify; nothing was overwritten")
+    else:
+        stage = target.parent / f".supertonic-stage-{uuid.uuid4().hex}"
+        stage.mkdir(parents=False, exist_ok=False)
+        try:
+            async with httpx.AsyncClient(follow_redirects=True, timeout=60) as client:
+                for name, (size, digest) in SUPERTONIC_FILES.items():
+                    await _download_supertonic_file(client, name, stage / name, size, digest)
+            if target.exists() or target.is_symlink():
+                raise SetupError("Another operation installed a Supertonic model directory; no files were overwritten")
+            stage.rename(target)
+        finally:
+            if stage.exists():
+                shutil.rmtree(stage)
+    return [{
+        "repo": SUPERTONIC_MODEL, "revision": SUPERTONIC_REVISION, "snapshot": str(target),
+        "source": f"https://huggingface.co/{SUPERTONIC_MODEL}", "license": "openrail-m",
+        "license_url": SUPERTONIC_LICENSE_URL,
+    }]
 
 
 def _extract_acemusic_binary(archive: Path, target: Path) -> None:
@@ -1069,6 +1128,8 @@ async def apply(
     progress=None,
     accepted_terms: list[str] | None = None,
 ) -> dict:
+    if reason := _retired_setup_reason(profile, explicit):
+        raise SetupError(reason)
     specs = runtime_specs(settings, profile, explicit)
     blockers = _blockers(specs)
     if blockers:
@@ -1088,26 +1149,28 @@ async def apply(
     results = []
     component_results: dict[str, list[dict]] = {}
     for index, spec in enumerate(specs):
-        _upsert(
-            session,
-            spec.component,
-            "installing",
-            {"runtime_id": spec.runtime_id},
-        )
-        if progress:
-            await progress(index / len(specs), f"Installing {spec.component}")
+        previous = session.get(SetupComponent, spec.component)
+        keep_ready = previous is not None and effective_state(previous) == "available"
+        # 別 staging で入れ直す間に、動いている実行環境の readiness を消さない。
+        # ダウンロード失敗や中止は Job に出す。手元の既存環境はそのまま使える。
+        if not keep_ready:
+            _upsert(session, spec.component, "installing", {"runtime_id": spec.runtime_id})
         try:
+            if progress:
+                await progress(index / len(specs), f"Installing {spec.component}")
             result = await _build_runtime(settings, spec)
         except asyncio.CancelledError:
-            _upsert(
-                session,
-                spec.component,
-                "missing",
-                {"runtime_id": spec.runtime_id, "canceled": True},
-            )
+            if not keep_ready:
+                _upsert(
+                    session,
+                    spec.component,
+                    "missing",
+                    {"runtime_id": spec.runtime_id, "canceled": True},
+                )
             raise
         except Exception as exc:
-            _upsert(session, spec.component, "error", {"error": str(exc)[:300]})
+            if not keep_ready:
+                _upsert(session, spec.component, "error", {"error": str(exc)[:300]})
             raise
         component_results.setdefault(spec.component, []).append(result)
         if not any(other.component == spec.component for other in specs[index + 1 :]):

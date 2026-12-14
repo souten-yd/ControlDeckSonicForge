@@ -1,14 +1,14 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import {
-  Button, Card, Checkbox, Chips, createStore, ErrorNotice, ExpertHint, ExpertOnly, Field, getLocale,
+  Button, Card, Checkbox, Chips, createStore, ErrorNotice, ExpertHint, ExpertOnly, Field, getLocale, Notice,
   Row, Select, Stack, t, TextArea, TextInput, useExpert, useLocale,
 } from "@forge/kit";
-import { api, commonParts, defaultCommon, type CommonOptions, type TtsPreferences } from "./api";
+import { commonParts, defaultCommon, isSpeakableVoice, type CommonOptions } from "./api";
 import { AudioInput, emptySlot, type AudioSlot } from "./AudioInput";
 import {
-  BUILT_IN_SPEAKERS, GPT_SOVITS_ENGINE, IRODORI_COMPONENT, IRODORI_ENGINE, LANGUAGES, LYRIC_PRESETS, ACEMUSIC_MODEL_URL, ACEMUSIC_SITE, MOSS_MAX_SEC, MOSS_MIN_SEC, MOSS_SFX_COMPONENT, MOSS_SFX_ENGINE,
-  MUSIC_MAX_SEC, MUSIC_MIN_SEC, MUSIC_MOODS, QWEN_ENGINE, STABLE_AUDIO_SFX_ENGINE,
-  SFX_KINDS, SFX_MAX_SEC, SFX_MIN_SEC, SPEECH_STYLES, VOCAL_LANGUAGES, type PurposeId,
+  IRODORI_COMPONENT, IRODORI_ENGINE, SUPERTONIC_COMPONENT, SUPERTONIC_ENGINE, LANGUAGES, LYRIC_PRESETS, ACEMUSIC_MODEL_URL, ACEMUSIC_SITE, MOSS_MAX_SEC, MOSS_MIN_SEC, MOSS_SFX_COMPONENT, MOSS_SFX_ENGINE,
+  MUSIC_MAX_SEC, MUSIC_MIN_SEC, MUSIC_MOODS, STABLE_AUDIO_SFX_ENGINE,
+  SFX_KINDS, SFX_MAX_SEC, SFX_MIN_SEC, VOCAL_LANGUAGES, type PurposeId,
 } from "./constants";
 import { CommonAdvanced, SetupGate, Stage, useGated } from "./shared";
 import { app, submitTask } from "./state";
@@ -47,122 +47,81 @@ function CreateLayout({ purpose, onSubmit, submitLabel, disabled, error, childre
 
 /* ── 話す ───────────────────────────────────────────────────────────────── */
 export const speakForm = createStore({
-  text: "", voiceId: "", style: "auto", language: "auto", styleInstruction: "", speaker: "", readingDictionaries: [] as string[], speechCheck: "auto", common: defaultCommon(),
+  text: "", voiceId: "", language: "auto", styleInstruction: "", readingDictionaries: [] as string[], speechCheck: "auto", common: defaultCommon(),
 });
-
-async function saveEngine(engineId: string): Promise<void> {
-  const current = app.get().tts;
-  const next = await api.put<TtsPreferences>("/tts/preferences", {
-    engine_id: engineId,
-    gpt_sovits_model_id: current?.gpt_sovits_model_id || null,
-    gpt_sovits_voice_id: current?.gpt_sovits_voice_id || null,
-  });
-  app.set({ tts: next });
-}
 
 export function SpeakForm() {
   useLocale();
   const form = speakForm.use((state) => state);
   const voices = app.use((state) => state.voices);
-  const tts = app.use((state) => state.tts);
-  const gptInstalled = app.use((state) => state.models?.tasks.find((item) => item.task === "speech.tts.synthesize")?.engines?.find((item) => item.id === GPT_SOVITS_ENGINE)?.installed ?? false);
-  const irodoriInstalled = app.use((state) => state.models?.tasks.find((item) => item.task === "speech.tts.synthesize")?.engines?.find((item) => item.id === IRODORI_ENGINE)?.installed ?? false);
   const expert = useExpert();
   const [error, setError] = useState<unknown>(null);
   const [reference, setReference] = useState<AudioSlot>(emptySlot());
-  const voice = voices.find((item) => item.id === form.voiceId) ?? null;
-  // 声を選んでいれば、その声を作ったエンジンで話す。選んでいなければ既定のエンジン。
-  const engine = voice?.engine_id || tts?.engine_id || QWEN_ENGINE;
-  const gpt = engine === GPT_SOVITS_ENGINE;
-  const irodori = engine === IRODORI_ENGINE;
-  const gated = useGated("speech.tts.synthesize", irodori ? IRODORI_COMPONENT : undefined);
+  const voice = voices.find((item) => item.id === form.voiceId && isSpeakableVoice(item)) ?? null;
+  const english = form.language === "en";
+  const japanese = form.language === "ja";
+  const component = english ? SUPERTONIC_COMPONENT : japanese || voice ? IRODORI_COMPONENT : undefined;
+  const gated = useGated("speech.tts.synthesize", component);
+  const blocked = english && (Boolean(voice) || (expert && Boolean(reference.uploadId)));
 
   const submit = async () => {
     setError(null);
     const text = form.text.trim();
     if (!text) { setError(t("speak.needText")); return; }
+    if (blocked) { setError(t("speak.englishVoiceConflict")); return; }
     const input: Record<string, unknown> = { text };
     if (voice) input.voice_id = voice.id;
-    // 保存した声は自分の話者を持っているので上書きしない。
-    if (!gpt && !irodori && !voice && expert && form.speaker) input.speaker = form.speaker;
-    const preset = SPEECH_STYLES.find((item) => item.id === form.style) ?? SPEECH_STYLES[0];
-    const instruction = (expert ? form.styleInstruction.trim() : "") || (irodori ? "" : preset.instruction);
-    // Irodori は日本語の自然文を caption として読む（英語の preset は効かない）。input.style は送らない。
-    if (irodori) {
-      if (instruction) input.emotion = instruction;
-      // 見本の音を渡すと、保存した声より優先してその声で読む（書き起こしは要らない）。
-      if (expert && reference.uploadId) input.upload_id = reference.uploadId;
-    }
-    else if (!gpt && instruction) input.style = { preset: preset.id, instruction };
+    const instruction = expert && !english ? form.styleInstruction.trim() : "";
+    if (instruction) input.emotion = instruction;
+    // その場で選んだ見本を優先する。Irodori には書き起こしが要らない。
+    if (expert && !english && reference.uploadId) input.upload_id = reference.uploadId;
     // 辞書と検査は、触ったときだけ送る（既定は共通の辞書だけ・auto。サーバーの既定と同じ）。
-    if (expert && form.readingDictionaries.length) input.reading_dictionaries = form.readingDictionaries;
+    if (expert && !english && form.readingDictionaries.length) input.reading_dictionaries = form.readingDictionaries;
     if (expert && form.speechCheck !== "auto") input.speech_check = form.speechCheck;
+    const options = expert ? form.common : defaultCommon();
+    const engine = english ? SUPERTONIC_ENGINE : japanese ? IRODORI_ENGINE : null;
     try {
       await submitTask("speak", "/tasks", {
-        ...commonParts(expert ? form.common : defaultCommon(), irodori ? IRODORI_ENGINE : null), task: "speech.tts.synthesize", input,
-        content_language: irodori ? "ja" : form.language,
+        ...commonParts({ ...options, model: japanese ? options.model : "", device: english ? "cpu" : options.device }, engine), task: "speech.tts.synthesize", input,
+        content_language: form.language,
       });
     } catch (reason) { setError(reason); }
   };
 
   return (
-    <CreateLayout purpose="speak" onSubmit={submit} submitLabel={t("speak.submit")} disabled={gated} error={error}>
-      <SetupGate capability="speech.tts.synthesize" component={irodori ? IRODORI_COMPONENT : undefined} />
+    <CreateLayout purpose="speak" onSubmit={submit} submitLabel={t("speak.submit")} disabled={gated || blocked} error={error}>
+      <SetupGate capability="speech.tts.synthesize" component={component} />
+      <Field label={t("speak.language")} hint={t("speak.engineByLanguage")}>
+        <Chips label={t("speak.language")} value={form.language} onChange={(language) => speakForm.set({ language })} choices={languageChoices()} />
+      </Field>
+      {blocked && <Notice tone="warn" actions={<Button size="sm" onClick={() => { speakForm.set({ voiceId: "" }); setReference(emptySlot()); }}>{t("speak.useEnglishBuiltin")}</Button>}>{t("speak.englishVoiceConflict")}</Notice>}
       <Field label={t("speak.text")} htmlFor="speak-text">
         <TextArea id="speak-text" rows={5} maxLength={8000} value={form.text} placeholder={t("speak.textPlaceholder")}
           onChange={(event) => speakForm.set({ text: event.target.value })} />
       </Field>
-      <Field label={t("speak.voice")} htmlFor="speak-voice" hint={voice ? t(`voice.kind.${voice.source_type}.note`) : t("speak.voiceAutoHint")}
-        action={<Button size="sm" variant="ghost" icon="plus" data-new-voice onClick={() => openVoiceSheet((created) => speakForm.set({ voiceId: created.id }))}>{t("voice.new")}</Button>}>
+      <Field label={t("speak.voice")} htmlFor="speak-voice" hint={voice ? t("speak.voiceSelectedHint") : t("speak.voiceAutoHint")}
+        action={<Button size="sm" variant="ghost" icon="plus" data-new-voice onClick={() => openVoiceSheet((created) => speakForm.set({ voiceId: created.id, language: "ja" }))}>{t("voice.new")}</Button>}>
         <Select id="speak-voice" value={voice ? voice.id : ""} onChange={(voiceId) => speakForm.set({ voiceId })}
-          options={[{ value: "", label: t("speak.voiceAuto") }, ...voices.map((item) => ({ value: item.id, label: `${item.name}（${t(`voice.kind.${item.source_type}`)}）` }))]} />
+          options={[{ value: "", label: t(english ? "speak.englishBuiltin" : "speak.voiceAuto") }, ...voices.filter(isSpeakableVoice).map((item) => ({ value: item.id, label: `${item.name}（${t(`voice.kind.${item.source_type}`)}）` }))]} />
       </Field>
-      {!gpt && !irodori && (
-        <Field label={t("speak.style")}>
-          <Chips label={t("speak.style")} value={form.style} onChange={(style) => speakForm.set({ style })}
-            choices={SPEECH_STYLES.map((item) => ({ value: item.id as string, label: t(`style.${item.id}`) }))} />
-        </Field>
-      )}
-      {!irodori && (
-        <Field label={t("speak.language")}>
-          <Chips label={t("speak.language")} value={form.language} onChange={(language) => speakForm.set({ language })} choices={languageChoices()} />
-        </Field>
-      )}
-      <ExpertHint items={[t("speak.engine"), t("readings.pick"), t("check.mode"), t("adv.quality"), t("adv.format")]} />
+      <ExpertHint items={[t("speak.emotion"), t("speak.irodoriReference"), t("readings.pick"), t("check.mode"), t("adv.quality"), t("adv.format")]} />
       <ExpertOnly>
-        <Field label={t("speak.engine")} hint={voice?.engine_id ? t("speak.engineFromVoice") : gpt ? t("speak.engineGptHint") : irodori ? t("speak.engineIrodoriHint") : t("speak.engineHint")}>
-          <Chips label={t("speak.engine")} value={engine} disabled={Boolean(voice?.engine_id)}
-            onChange={(id) => void saveEngine(id).catch((reason) => setError(reason))}
-            choices={[
-              { value: QWEN_ENGINE, label: t("engine.qwen") },
-              { value: GPT_SOVITS_ENGINE, label: gptInstalled ? t("engine.gptSovits") : t("engine.gptSovitsMissing"), disabled: !gptInstalled && engine !== GPT_SOVITS_ENGINE },
-              { value: IRODORI_ENGINE, label: irodoriInstalled ? t("engine.irodori") : t("engine.irodoriMissing") },
-            ]} />
+        {!english && <>
+        <Field label={t("speak.emotion")} htmlFor="speak-instruction" hint={t("speak.emotionHint")}>
+          <TextArea id="speak-instruction" rows={2} maxLength={600} value={form.styleInstruction} placeholder={t("speak.emotionPlaceholder")}
+            onChange={(event) => speakForm.set({ styleInstruction: event.target.value })} />
         </Field>
-        {!gpt && (
-          <Field label={irodori ? t("speak.emotion") : t("speak.styleInstruction")} htmlFor="speak-instruction" hint={irodori ? t("speak.emotionHint") : t("speak.styleInstructionHint")}>
-            <TextArea id="speak-instruction" rows={2} maxLength={600} value={form.styleInstruction} placeholder={irodori ? t("speak.emotionPlaceholder") : t("speak.styleInstructionPlaceholder")}
-              onChange={(event) => speakForm.set({ styleInstruction: event.target.value })} />
-          </Field>
-        )}
-        {irodori && (
-          <Field label={t("speak.irodoriReference")} hint={t("speak.irodoriReferenceHint")}>
-            <AudioInput value={reference} onChange={setReference} />
-          </Field>
-        )}
-        {!gpt && !irodori && !voice && (
-          <Field label={t("speak.speaker")} htmlFor="speak-speaker">
-            <Select id="speak-speaker" value={form.speaker} onChange={(speaker) => speakForm.set({ speaker })}
-              options={[{ value: "", label: t("speak.speakerAuto") }, ...BUILT_IN_SPEAKERS.map((item) => ({ value: item.id, label: item.label }))]} />
-          </Field>
-        )}
+        <Field label={t("speak.irodoriReference")} hint={t("speak.irodoriReferenceHint")}>
+          <AudioInput value={reference} onChange={setReference} />
+        </Field>
         <ReadingDictionaryPicker value={form.readingDictionaries} onChange={(readingDictionaries) => speakForm.set({ readingDictionaries })} />
+        </>}
         <Field label={t("check.mode")} hint={t("check.modeHint")}>
           <Chips label={t("check.mode")} value={form.speechCheck} onChange={(speechCheck) => speakForm.set({ speechCheck })}
             choices={[{ value: "auto", label: t("check.mode.auto") }, { value: "report", label: t("check.mode.report") }, { value: "off", label: t("check.mode.off") }]} />
         </Field>
       </ExpertOnly>
-      <CommonAdvanced value={form.common} onChange={(common) => speakForm.set({ common })} task="speech.tts.synthesize" />
+      <CommonAdvanced value={form.common} onChange={(common) => speakForm.set({ common })} task="speech.tts.synthesize" showModel={japanese} fixedCpu={english} />
     </CreateLayout>
   );
 }

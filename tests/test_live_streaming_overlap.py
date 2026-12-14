@@ -11,6 +11,9 @@ from sonicforge.workers import WorkerError, WorkerResult
 
 
 class FakeJobs:
+    def _apply_tts_preferences(self, request):
+        return request
+
     def _resolve_voice(self, request):
         return request
 
@@ -289,3 +292,70 @@ def test_rejected_overlap_drains_llm_then_runs_sequential_tts(tmp_path):
         ]
 
     asyncio.run(scenario())
+
+
+def test_streaming_english_routes_to_cpu_and_preserves_text_on_failure(tmp_path):
+    class EnglishHost(FakeHostClient):
+        async def ai_stream(self, *_args, **_kwargs):
+            yield {"type": "content", "content": "Here is a concise English reply."}
+            yield {"type": "done"}
+
+    class EnglishRuntime(FakeRuntime):
+        @staticmethod
+        def _worker_request(stage, value):
+            return {"task": "speech.tts.synthesize", "input": {"text": value.text, "voice_id": stage.voice_id}, "routing": {}}
+
+    class GuardedPool:
+        def __init__(self, can_speak):
+            self.requests = []
+            self.can_speak = can_speak
+
+        async def evict(self, _kind):
+            pass
+
+        async def execute(self, request, work_dir, _progress, **_kwargs):
+            self.requests.append(request)
+            assert request["routing"] == {"engine": "tts.supertonic", "model": None, "device": "cpu"}
+            if not self.can_speak:
+                raise WorkerError("optional CPU runtime absent")
+            return WorkerResult(
+                engine_id="tts.supertonic", engine_version=None, model_id=None,
+                model_revision=None, model_license_id=None, output_path=tmp_path / "en.wav", payload={},
+            )
+
+    async def scenario(can_speak, voice_id):
+        install_live_streaming_extensions()
+        runner = object.__new__(LiveTurnRunner)
+        runner.jobs = FakeJobs()
+        runner.runtime = EnglishRuntime()
+        runner.host_session = FakeHostSession()
+        runner.host_client = EnglishHost()
+        runner.worker_pool = GuardedPool(can_speak)
+        session = session_contract()
+        session.pipeline.stages[2].voice_id = voice_id
+        events, audio = [], []
+
+        async def emit(event):
+            events.append(event)
+
+        async def emit_audio(path, *_args):
+            audio.append(path)
+
+        result = await runner._stream_ai_to_tts(
+            "job:english", session, session.pipeline.stages[1], session.pipeline.stages[2],
+            "test", None, tmp_path, emit, emit_audio,
+        )
+        assert result[0] == "Here is a concise English reply."
+        assert len(runner.worker_pool.requests) == (0 if voice_id else 1)
+        if can_speak:
+            assert result[1].engine_id == "tts.supertonic"
+            assert len(audio) == 1
+        else:
+            assert result[1:] == (None, None, None)
+            assert not audio
+            assert [event["type"] for event in events] == ["turn.speech.skipped", "turn.response_text"]
+            assert events[0]["reason"] == ("english_saved_voice_unavailable" if voice_id else "supertonic_unavailable")
+
+    asyncio.run(scenario(True, None))
+    asyncio.run(scenario(False, None))
+    asyncio.run(scenario(False, "voice:chosen"))

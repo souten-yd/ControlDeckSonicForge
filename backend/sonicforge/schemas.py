@@ -307,11 +307,12 @@ class SetupApplyRequest(BaseModel):
         "speech-check",
         "sfx-moss",
         "tts-irodori",
+        "tts-supertonic",
         "hq-audio",
     ] = "speech-essentials"
     components: list[
         Literal["speech-essentials", "gpt-sovits", "game-audio", "music",
-                "speech-check", "sfx-moss", "tts-irodori"]
+                "speech-check", "sfx-moss", "tts-irodori", "tts-supertonic"]
     ] = Field(default_factory=list, max_length=8)
     accepted_terms: list[str] = Field(default_factory=list, max_length=16)
 

@@ -14,7 +14,7 @@ from .host.client import HostApiError
 from .jobs import HostedExecution, JobManager
 from .live_chunking import SpeakableTextChunker
 from .live_host_session import LiveHostSession
-from .live_workers import LiveWorkerPool, UNSUPPORTED_TTS_LANGUAGE, can_speak_japanese
+from .live_workers import LiveWorkerPool, LiveTtsUnavailable, execute_live_tts, prepare_live_tts_request
 from .pipeline_runtime import PipelineRuntime, PipelineValue
 from .pipeline_schema import LiveSessionCreate, PipelineStage, compile_pipeline
 from .spool import AudioSpoolManager
@@ -92,6 +92,7 @@ def _concat_wavs(paths: list[Path], target: Path) -> None:
         raise WorkerError("no TTS chunks were generated")
     params = None
     frames: list[bytes] = []
+    incompatible = False
     for path in paths:
         with wave.open(str(path), "rb") as stream:
             current = (
@@ -103,9 +104,16 @@ def _concat_wavs(paths: list[Path], target: Path) -> None:
             if params is None:
                 params = current
             elif current != params:
-                raise WorkerError("streaming TTS chunks have incompatible WAV formats")
+                incompatible = True
+                break
             frames.append(stream.readframes(stream.getnframes()))
     assert params is not None
+    if incompatible:
+        from .live_api import wav_mono_pcm
+
+        rate = params[2]
+        frames = [wav_mono_pcm(path, rate) for path in paths]
+        params = (1, 2, rate, "NONE")
     target.parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(target), "wb") as stream:
         stream.setnchannels(params[0])
@@ -203,11 +211,12 @@ class LiveTurnRunner:
         *,
         progress_base: float,
         progress_span: float,
+        tts_language: str | None = None,
     ) -> tuple[PipelineValue, dict[str, Any], WorkerResult, dict[str, Any]]:
-        request = self.runtime._worker_request(stage, value)
-        if stage.kind == "speech.tts":
-            request = self.jobs._apply_tts_preferences(request)
-            request = self.jobs._resolve_voice(request)
+        request = (
+            self._prepare_tts(stage, value.text or "", language=tts_language)
+            if stage.kind == "speech.tts" else self.runtime._worker_request(stage, value)
+        )
 
         async def progress(fraction: float, message: str) -> None:
             await self.jobs._set(
@@ -220,7 +229,10 @@ class LiveTurnRunner:
                 result={"message": f"Live {stage.id}: {message}"},
             )
 
-        result = await self.worker_pool.execute(request, work_dir, progress)
+        if stage.kind == "speech.tts":
+            result = await execute_live_tts(request, self.worker_pool.execute, work_dir, progress)
+        else:
+            result = await self.worker_pool.execute(request, work_dir, progress)
         trace: dict[str, Any] = {
             "id": stage.id,
             "kind": stage.kind,
@@ -301,13 +313,12 @@ class LiveTurnRunner:
                     raise
         return content.strip()
 
-    def _can_speak(self, session: LiveSessionCreate, stage: PipelineStage, text: str | None) -> bool:
-        # Keep explicit fake fixtures working without a GPU. Real conversations
-        # keep the full text even when it cannot be spoken by Irodori.
-        if stage.routing.engine == "fake" or getattr(getattr(self.jobs, "settings", None), "enable_fake_worker", False):
-            return True
-        language = session.target_language if session.preset == "simultaneous-translation" else stage.language
-        return can_speak_japanese(text, language)
+    def _prepare_tts(self, stage: PipelineStage, text: str, *, language: str | None = None) -> dict:
+        request = self.runtime._worker_request(stage, PipelineValue(kind="text", text=text))
+        fake = stage.routing.engine == "fake" or getattr(getattr(self.jobs, "settings", None), "enable_fake_worker", False)
+        # Honor an explicit preset language before auto detection.
+        request = prepare_live_tts_request(request, language=language or stage.language, fake=fake)
+        return self.jobs._resolve_voice(self.jobs._apply_tts_preferences(request))
 
     async def _stream_ai_to_tts(
         self,
@@ -337,15 +348,6 @@ class LiveTurnRunner:
             await emit(
                 {"type": "turn.response_text", "job_id": job_id, "text": text}
             )
-            if not self._can_speak(session, tts_stage, text):
-                await emit({"type": "turn.speech.skipped", "job_id": job_id, "reason": UNSUPPORTED_TTS_LANGUAGE})
-                return text, None, None, None
-            request = self.runtime._worker_request(
-                tts_stage, PipelineValue(kind="text", text=text)
-            )
-            request = self.jobs._apply_tts_preferences(request)
-            request = self.jobs._resolve_voice(request)
-
             async def progress(fraction: float, message: str) -> None:
                 await self.jobs._set(
                     job_id,
@@ -355,9 +357,12 @@ class LiveTurnRunner:
                     result={"message": f"Live {tts_stage.id}: {message}"},
                 )
 
-            worker = await self.worker_pool.execute(
-                request, work_dir / "tts-chunk-000", progress
-            )
+            try:
+                request = self._prepare_tts(tts_stage, text)
+                worker = await execute_live_tts(request, self.worker_pool.execute, work_dir / "tts-chunk-000", progress)
+            except LiveTtsUnavailable as exc:
+                await emit({"type": "turn.speech.skipped", "job_id": job_id, "reason": exc.reason})
+                return text, None, None, None
             if worker.output_path is None:
                 raise WorkerError("TTS live worker returned no audio")
             if timing is not None:
@@ -375,9 +380,6 @@ class LiveTurnRunner:
                 chunk = await queue.get()
                 if chunk is None:
                     return
-                if not self._can_speak(session, tts_stage, chunk):
-                    await emit({"type": "turn.speech.skipped", "job_id": job_id, "reason": UNSUPPORTED_TTS_LANGUAGE})
-                    continue
                 await emit(
                     {
                         "type": "turn.speech.chunk.started",
@@ -386,12 +388,6 @@ class LiveTurnRunner:
                         "text": chunk,
                     }
                 )
-                request = self.runtime._worker_request(
-                    tts_stage, PipelineValue(kind="text", text=chunk)
-                )
-                request = self.jobs._apply_tts_preferences(request)
-                request = self.jobs._resolve_voice(request)
-
                 async def progress(fraction: float, message: str) -> None:
                     await self.jobs._set(
                         job_id,
@@ -404,9 +400,12 @@ class LiveTurnRunner:
                         },
                     )
 
-                worker = await self.worker_pool.execute(
-                    request, work_dir / f"tts-chunk-{index:03d}", progress
-                )
+                try:
+                    request = self._prepare_tts(tts_stage, chunk)
+                    worker = await execute_live_tts(request, self.worker_pool.execute, work_dir / f"tts-chunk-{index:03d}", progress)
+                except LiveTtsUnavailable as exc:
+                    await emit({"type": "turn.speech.skipped", "job_id": job_id, "reason": exc.reason})
+                    continue
                 if worker.output_path is None:
                     raise WorkerError("streaming TTS worker returned no audio")
                 generated.append((chunk, worker, request))
@@ -646,7 +645,7 @@ class LiveTurnRunner:
                             "streaming": True,
                             "delivery_overlap": bool(final_worker and final_worker.payload.get("delivery_overlap")),
                             "sequential_fallback": bool(final_worker and final_worker.payload.get("sequential_fallback")),
-                            **({"reason": UNSUPPORTED_TTS_LANGUAGE} if final_worker is None else {}),
+                            **({"reason": "audio_unavailable"} if final_worker is None else {}),
                         },
                     ]
                 )
@@ -686,30 +685,30 @@ class LiveTurnRunner:
                     start = 0.05 + index / max(total, 1) * 0.85
                     span = 0.85 / max(total, 1)
                     if stage.kind in {"speech.asr", "speech.tts"}:
-                        if stage.kind == "speech.tts" and value.kind == "text" and not self._can_speak(session, stage, value.text):
-                            # The prior ASR/AI value is still usable even when no
-                            # audio can be generated; skip audio-only dependents.
-                            trace.append({"id": stage.id, "kind": stage.kind, "state": "skipped", "reason": UNSUPPORTED_TTS_LANGUAGE})
-                            trace.extend({"id": rest.id, "kind": rest.kind, "state": "skipped", "reason": "audio_unavailable"} for rest in active[index + 1:])
-                            await emit({"type": "turn.speech.skipped", "job_id": job_id, "reason": UNSUPPORTED_TTS_LANGUAGE})
-                            await emit({"type": "stage.completed", "job_id": job_id, "stage_id": stage.id, "kind": stage.kind})
-                            break
                         if (
                             stage.kind == "speech.tts"
                             and session.preset == "simultaneous-translation"
                             and self.host_session.hold_id is not None
                         ):
                             await self.host_session.release_llm_hold(stop_runtime=True)
-                        value, item, worker, worker_request = (
-                            await self._persistent_worker_stage(
-                                job_id,
-                                stage,
-                                value,
-                                work_dir / f"stage-{index:02d}-{stage.id}",
-                                progress_base=start,
-                                progress_span=span,
+                        try:
+                            value, item, worker, worker_request = (
+                                await self._persistent_worker_stage(
+                                    job_id,
+                                    stage,
+                                    value,
+                                    work_dir / f"stage-{index:02d}-{stage.id}",
+                                    progress_base=start,
+                                    progress_span=span,
+                                    tts_language=session.target_language if session.preset == "simultaneous-translation" else None,
+                                )
                             )
-                        )
+                        except LiveTtsUnavailable as exc:
+                            trace.append({"id": stage.id, "kind": stage.kind, "state": "skipped", "reason": exc.reason})
+                            trace.extend({"id": rest.id, "kind": rest.kind, "state": "skipped", "reason": "audio_unavailable"} for rest in active[index + 1:])
+                            await emit({"type": "turn.speech.skipped", "job_id": job_id, "reason": exc.reason})
+                            await emit({"type": "stage.completed", "job_id": job_id, "stage_id": stage.id, "kind": stage.kind})
+                            break
                         final_worker = worker
                         final_request = worker_request
                         if stage.kind == "speech.asr":

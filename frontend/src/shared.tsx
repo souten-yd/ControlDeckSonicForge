@@ -179,8 +179,8 @@ function ResultCard({ job, timestamps }: { job: Job; timestamps: boolean }) {
 }
 
 /** どの「作る」にも共通の細かい設定。エキスパートのときだけ出す。 */
-export function CommonAdvanced({ value, onChange, task, audioOutput = true }:
-  { value: CommonOptions; onChange: (value: CommonOptions) => void; task: string; audioOutput?: boolean }) {
+export function CommonAdvanced({ value, onChange, task, audioOutput = true, showModel = true, fixedCpu = false }:
+  { value: CommonOptions; onChange: (value: CommonOptions) => void; task: string; audioOutput?: boolean; showModel?: boolean; fixedCpu?: boolean }) {
   useLocale();
   const models = app.use((state) => state.models?.tasks.find((item) => item.task === task)?.models ?? null);
   const set = (patch: Partial<CommonOptions>) => onChange({ ...value, ...patch });
@@ -215,15 +215,15 @@ export function CommonAdvanced({ value, onChange, task, audioOutput = true }:
         </div>
       )}
       <div className="fk-cols">
-        {models && models.length > 1 && (
+        {showModel && models && models.length > 1 && (
           <Field label={t("adv.model")} hint={t("adv.modelHint")}>
             <Select value={value.model} onChange={(model) => set({ model })}
               options={[{ value: "", label: t("fk.auto") }, ...models.map((item) => ({ value: item.id, label: hasMessage(`model.${item.id}`) ? t(`model.${item.id}`) : item.id }))]} />
           </Field>
         )}
         <Field label={t("adv.device")}>
-          <Select value={value.device} onChange={(device) => set({ device })}
-            options={[{ value: "auto", label: t("fk.auto") }, { value: "cpu", label: "CPU" }, { value: "cuda", label: "GPU" }]} />
+          {fixedCpu ? <p className="fk-hint">CPU</p> : <Select value={value.device} onChange={(device) => set({ device })}
+            options={[{ value: "auto", label: t("fk.auto") }, { value: "cpu", label: "CPU" }, { value: "cuda", label: "GPU" }]} />}
         </Field>
       </div>
       {audioOutput && (

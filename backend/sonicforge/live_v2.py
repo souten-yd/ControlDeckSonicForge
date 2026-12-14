@@ -21,7 +21,7 @@ from .live_session_resources import LiveSessionResources
 from .pipeline_schema import AudioFormat, EdgeDeviceDescriptor, PipelineStage
 from .streaming_text import speech_chunks
 from .workers import WorkerError
-from .live_workers import UNSUPPORTED_TTS_LANGUAGE, can_speak_japanese
+from .live_workers import LiveTtsUnavailable
 
 
 MAX_HELLO_BYTES = 64 * 1024
@@ -109,10 +109,7 @@ def _stages(hello: LiveV2Hello) -> list[PipelineStage]:
         hello.preset == "meeting" and hello.target_language is not None
     ):
         values.append(PipelineStage(id="llm", kind="host.ai.text"))
-    if (
-        hello.tts_enabled and hello.preset in {"voice-chat", "translate"}
-        and (hello.target_language or hello.response_language) != "en"
-    ):
+    if hello.tts_enabled and hello.preset in {"voice-chat", "translate"}:
         values.append(
             PipelineStage(
                 id="tts",
@@ -356,11 +353,6 @@ def create_live_v2_router(base) -> APIRouter:
                 sample_clock = 0
                 index = 0
                 for chunk in chunks:
-                    if not base.settings.enable_fake_worker and not can_speak_japanese(
-                        chunk, hello.target_language or hello.response_language
-                    ):
-                        await send_json({"type": "speech.skipped", "reason": UNSUPPORTED_TTS_LANGUAGE})
-                        continue
                     request = {
                         "task": "speech.tts.synthesize",
                         "input": {"text": chunk, "voice_id": hello.voice_id},
@@ -376,11 +368,15 @@ def create_live_v2_router(base) -> APIRouter:
                     async def progress(_fraction: float, _message: str) -> None:
                         return None
 
-                    result = await resources.execute_tts(
-                        request,
-                        base.settings.data_dir / "tmp" / f"live2-tts-{uuid.uuid4().hex}",
-                        progress,
-                    )
+                    try:
+                        result = await resources.execute_tts(
+                            request,
+                            base.settings.data_dir / "tmp" / f"live2-tts-{uuid.uuid4().hex}",
+                            progress,
+                        )
+                    except LiveTtsUnavailable as exc:
+                        await send_json({"type": "speech.skipped", "reason": exc.reason})
+                        continue
                     if result.output_path is None:
                         raise WorkerError("TTS returned no audio")
                     sequence, sample_clock = await _send_pcm_chunk(
@@ -424,8 +420,7 @@ def create_live_v2_router(base) -> APIRouter:
                     llm_done = time.monotonic()
                     if resources.has_tts and chunks:
                         await synthesize_chunks(chunks)
-                    elif hello.tts_enabled and chunks and (hello.target_language or hello.response_language) == "en":
-                        await send_json({"type": "speech.skipped", "reason": UNSUPPORTED_TTS_LANGUAGE})
+
                     completed = time.monotonic()
                     item = {
                         "job_id": job_id,

@@ -78,7 +78,8 @@ from .workers import (
 )
 
 
-from .speech_policy import RETIRED_ENGINES, has_owned_reference, japanese_text
+from .speech_policy import (RETIRED_ENGINES, SUPERTONIC_ENGINE, SUPERTONIC_REPO, SUPERTONIC_RUNTIME_ID,
+                            has_owned_reference, japanese_text, synthesis_language)
 
 
 class SpeechUnavailable(WorkerError):
@@ -280,11 +281,18 @@ class JobManager:
         request = dict(request)
         routing = dict(request.get("routing") or {})
         engine = routing.get("engine")
+        inp = request.get("input") or {}
+        requested_language = str(request.get("content_language") or "auto")
+        text = str(inp.get("text") or "")
+        language = synthesis_language(text, requested_language)
+        request["content_language"] = language
         if not engine or engine in RETIRED_ENGINES:
-            routing["engine"] = IRODORI_ENGINE
+            routing["engine"] = SUPERTONIC_ENGINE if language == "en" else IRODORI_ENGINE
             model = str(routing.get("model") or "").lower()
             if engine in RETIRED_ENGINES or model.startswith(("qwen/qwen3-tts", "qwen3-tts", "gpt-sovits:", "lj1995/gpt-sovits")):
                 routing.pop("model", None)
+        if routing.get("engine") == SUPERTONIC_ENGINE:
+            routing["device"] = "cpu"
         if routing.get("engine") == IRODORI_ENGINE and not routing.get("model"):
             voice_id = (request.get("input") or {}).get("voice_id")
             if isinstance(voice_id, str) and voice_id.startswith("voice:"):
@@ -530,6 +538,9 @@ class JobManager:
         task = request["task"]
         engine = request.get("routing", {}).get("engine")
         if task == "speech.localization.batch":
+            locales = (request.get("input") or {}).get("locales") or ["ja"]
+            if "ja" not in locales:
+                return False
             task, engine = "speech.tts.synthesize", IRODORI_ENGINE
         try:
             _engine, python, _script = route(
@@ -990,10 +1001,13 @@ class JobManager:
                 )
 
             try:
-                child_request = self._resolve_voice(self._apply_tts_preferences(child_request))
+                child_request = self._apply_tts_preferences(child_request)
+                self._require_synthesis_route(child_request, check_text=False)
+                child_request = self._resolve_voice(child_request)
                 child_request["input"]["reading_dictionaries"] = (request.get("input") or {}).get("reading_dictionaries")
-                child_request, _hits = self._apply_readings(child_request)
-                self._require_japanese_tts(child_request)
+                if child_request["routing"].get("engine") != SUPERTONIC_ENGINE:
+                    child_request, _hits = self._apply_readings(child_request)
+                self._require_synthesis_route(child_request)
                 result = await execute(
                     self.settings,
                     child_request,
@@ -1178,12 +1192,28 @@ class JobManager:
         chosen.payload["speech_check"] = speech_check.summary(checked, attempts)
         return chosen
 
-    def _require_japanese_tts(self, request: dict, *, check_text: bool = True) -> None:
-        if self.settings.enable_fake_worker:
+    def _require_synthesis_route(self, request: dict, *, check_text: bool = True) -> None:
+        routing = request.get("routing") or {}
+        engine = routing.get("engine")
+        if engine == "fake" and self.settings.enable_fake_worker:
             return
-        text = str((request.get("input") or {}).get("text") or "")
-        if request.get("content_language") == "en" or (check_text and not japanese_text(text)):
-            raise SpeechUnavailable("unsupported_tts_language", "Irodori-TTS synthesizes Japanese only. Transcription remains available in Japanese and English.")
+        inp = request.get("input") or {}
+        text = str(inp.get("text") or "")
+        language = request.get("content_language")
+        if language == "en" and engine == SUPERTONIC_ENGINE:
+            voice_fields = ("voice_id", "reference_grant", "reference_text", "upload_id", "_internal_reference_audio", "_internal_staged_input")
+            if any(inp.get(key) for key in voice_fields) or (inp.get("speaker") not in (None, "", "F1")):
+                raise SpeechUnavailable("english_voice_not_supported", "English uses the built-in Supertonic voice only. Remove the saved voice or reference and choose the built-in voice explicitly.")
+            if routing.get("model") not in {None, "", "supertonic-3", SUPERTONIC_REPO}:
+                raise SpeechUnavailable("unsupported_tts_model", "English uses the built-in Supertonic 3 model.")
+            if not self.settings.enable_fake_worker and not (self.settings.runtime_dir / SUPERTONIC_RUNTIME_ID / "bin/python").is_file():
+                raise SpeechUnavailable("english_tts_setup_required", "Install Supertonic 3 in SonicForge Settings to enable English speech.")
+            if check_text and japanese_text(text):
+                raise SpeechUnavailable("unsupported_tts_language", "This text contains Japanese. Choose Auto or Japanese, or split the Japanese and English into separate lines.")
+        elif not self.settings.enable_fake_worker and (
+            engine != IRODORI_ENGINE or language == "en" or (check_text and not japanese_text(text))
+        ):
+            raise SpeechUnavailable("unsupported_tts_language", "Choose Irodori for Japanese or Supertonic 3 for English.")
 
     async def _run(self, job_id: str) -> None:
         await self._set(job_id, state="running", progress=0.01)
@@ -1206,8 +1236,9 @@ class JobManager:
 
         try:
             if request.get("task") == "speech.tts.synthesize":
-                request = self._resolve_voice(self._apply_tts_preferences(request))
-                self._require_japanese_tts(request, check_text=False)
+                request = self._apply_tts_preferences(request)
+                self._require_synthesis_route(request, check_text=False)
+                request = self._resolve_voice(request)
             if execution is not None:
                 control_watch = asyncio.create_task(
                     self._watch_host_cancel(job_id, execution),
@@ -1238,8 +1269,9 @@ class JobManager:
             tts = request.get("task") == "speech.tts.synthesize"
             readings_hits: list[dict] = []
             if tts:
-                request, readings_hits = self._apply_readings(request)
-                self._require_japanese_tts(request)
+                if request["routing"].get("engine") != SUPERTONIC_ENGINE:
+                    request, readings_hits = self._apply_readings(request)
+                self._require_synthesis_route(request)
             async with self.serialized(job_id):
                 result = await execute(
                     self.settings,

@@ -74,6 +74,10 @@ export const VOCAL_LANGUAGES = [
 export const LANGUAGES = ["auto", "ja", "en"] as const;
 export const QUALITIES = ["fast", "balanced", "quality"] as const;
 export const IRODORI_ENGINE = "tts.irodori";
+export const SUPERTONIC_ENGINE = "tts.supertonic";
+export const IRODORI_COMPONENT = "tts-irodori";
+export const SUPERTONIC_COMPONENT = "tts-supertonic";
+export const SUPERTONIC_TERMS = "supertonic-3-openrail-m";
 export const STABLE_AUDIO_SFX_ENGINE = "audio.stable-audio-3";
 export const MOSS_SFX_ENGINE = "audio.moss-sfx";
 export const MOSS_SFX_COMPONENT = "sfx-moss";
@@ -86,13 +90,14 @@ export const ACEMUSIC_TERMS = "acemusic-v1-flash-community-license";
 export const SETUP_COMPONENTS: { id: string; profile: string | null; expert?: boolean }[] = [
   { id: "speech-essentials", profile: "speech-essentials" },
   { id: "tts-irodori", profile: "tts-irodori" },
+  { id: "tts-supertonic", profile: "tts-supertonic" },
   { id: "game-audio", profile: "game-audio" },
   { id: "music", profile: "music" },
   { id: "speech-check", profile: "speech-check" },
   { id: "sfx-moss", profile: "sfx-moss", expert: true },
   { id: "core", profile: null, expert: true },
 ];
-export const SETUP_PROFILES = ["speech-essentials", "sfx-moss", "tts-irodori", "speech-check", "hq-audio", "game-audio", "music", "full-studio", "cpu-essentials"];
+export const SETUP_PROFILES = ["speech-essentials", "sfx-moss", "tts-irodori", "tts-supertonic", "speech-check", "hq-audio", "game-audio", "music", "full-studio", "cpu-essentials"];
 export const STABILITY_TERMS = "stability-ai-community-license";
 
 export const PIPELINE_PRESETS = [

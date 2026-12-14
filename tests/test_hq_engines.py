@@ -171,7 +171,7 @@ def test_model_catalog_offers_the_new_engines(env):
     assert tasks["audio.sfx.generate"]["engine"] == "audio.stable-audio-3"
     tts = tasks["speech.tts.synthesize"]
     assert tts["engine"] == IRODORI_ENGINE and tts["installed"] is False
-    assert "engines" not in tts
+    assert {x["id"]: x["languages"] for x in tts["engines"]} == {IRODORI_ENGINE: ["ja"], "tts.supertonic": ["en"]}
 
 
 def test_irodori_uses_the_saved_voice_sample_and_japanese_captions_only():

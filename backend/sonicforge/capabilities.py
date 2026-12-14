@@ -34,6 +34,8 @@ def _state(session: Session, component: str) -> str:
 def capability_document(session: Session, *, fake_enabled: bool = False) -> dict:
     speech = _state(session, "speech-essentials") == "available" or fake_enabled
     tts = _state(session, "tts-irodori") == "available" or fake_enabled
+    english_tts = _state(session, "tts-supertonic") == "available" or fake_enabled
+    tts_languages = {"ja": tts, "en": english_tts}
     game = _state(session, "game-audio") == "available" or fake_enabled
     # 音楽は ACE Music v1 Flash だけ（component "music"）。
     music = _state(session, "music") == "available" or fake_enabled
@@ -57,14 +59,19 @@ def capability_document(session: Session, *, fake_enabled: bool = False) -> dict
                 {"id":"core","state":"available"},
                 {"id":"speech-essentials","state":"available" if speech else "setup_required"},
                 {"id":"tts-irodori","state":"available" if tts else "setup_required"},
+                {"id":"tts-supertonic","state":"available" if english_tts else "setup_required"},
                 {"id":"game-audio","state":"available" if game else "setup_required"},
                 {"id":"music","state":"available" if music else "setup_required"},
             ],
         },
         "capabilities": [
-            entry("speech.tts.synthesize", tts, {"languages":["ja"],"streaming":False,"voice_clone":True,"style_control":True}, optional=True),
+            entry("speech.tts.synthesize", tts or english_tts, {
+                "languages": ["ja", "en"], "availability": tts_languages, "streaming": False,
+                "voice_clone": True, "voice_clone_languages": ["ja"], "style_control": True,
+                "style_control_languages": ["ja"], "english_voice": "built-in",
+            }, optional=True),
             entry("speech.asr.transcribe", speech, {"languages":["ja","en"],"timestamps":["segment"],"streaming":False}),
-            entry("speech.localization.batch", tts, {"languages":["ja"],"paired_lines":True}, optional=True),
+            entry("speech.localization.batch", tts or english_tts, {"languages":["ja","en"],"availability":tts_languages,"paired_lines":True}, optional=True),
             # loop は input.loop で頼む。終わりを始まりへ重ねて渡すので、
             # 繋ぎ目が聞こえない代わりに重ねたぶん短くなる。
             entry("audio.sfx.generate", game, {"variations":True,"loop":True}, optional=True),

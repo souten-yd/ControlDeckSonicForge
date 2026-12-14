@@ -56,6 +56,7 @@ def test_live_tts_script_follows_selected_engine(tmp_path):
     pool = object.__new__(LiveWorkerPool)
     pool.settings = settings(tmp_path)
     assert pool._live_script("tts", "tts.irodori").parts[-2:] == ("irodori_tts", "worker.py")
+    assert pool._live_script("tts", "tts.supertonic").parts[-2:] == ("supertonic_tts", "worker.py")
     for retired in ("tts.qwen3", "tts.gpt-sovits"):
         with pytest.raises(WorkerError):
             pool._live_script("tts", retired)

@@ -122,7 +122,9 @@ def test_models_are_offered_by_name_not_typed_from_memory(env):
         assert all('Irodori-TTS' in model['id'] for model in tts['models'])
         assert 'tts.qwen3' not in str(doc) and 'tts.gpt-sovits' not in str(doc)
         features={item['id']: item['features'] for item in c.get('/addon/v1/capabilities').json()['capabilities']}
-        assert features['speech.tts.synthesize']['languages'] == ['ja']
+        assert features['speech.tts.synthesize']['languages'] == ['ja', 'en']
+        assert features['speech.tts.synthesize']['availability'] == {'ja': True, 'en': True}
+        assert features['speech.tts.synthesize']['voice_clone_languages'] == ['ja']
         assert features['speech.asr.transcribe']['languages'] == ['ja', 'en']
         assert by_task['music.generate']['engine'] == 'music.acemusic-v1-flash'
 

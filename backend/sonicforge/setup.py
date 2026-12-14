@@ -32,12 +32,31 @@ PROFILE_COMPONENTS = {
     # ROCm の TTS は Irodori。MOSS-SFX は必要なときに追加する。
     "sfx-moss": ["sfx-moss"],
     "tts-irodori": ["tts-irodori"],
+    # English synthesis is a separate opt-in so automatic Japanese/ASR provision does not accept terms.
+    "tts-supertonic": ["tts-supertonic"],
     "hq-audio": ["sfx-moss", "tts-irodori", "speech-check"],
     "cpu-essentials": ["speech-essentials"],
     "custom": [],
 }
 
 STABILITY_TERMS = "stability-ai-community-license"
+SUPERTONIC_TERMS = "supertonic-3-openrail-m"
+SUPERTONIC_RUNTIME_ID = "tts-supertonic-cpu"
+SUPERTONIC_MODEL = "supertone-oss-archive/supertonic-3"
+SUPERTONIC_REVISION = "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+SUPERTONIC_LICENSE_URL = f"https://huggingface.co/{SUPERTONIC_MODEL}/blob/{SUPERTONIC_REVISION}/LICENSE"
+# Official archived snapshot; only the English default style, required ONNX data,
+# and license. These size/hash pairs also bound writes even with no Content-Length.
+SUPERTONIC_FILES: dict[str, tuple[int, str]] = {
+    "LICENSE": (15007, "0d944a9110fed9a9602d60e0423a272903e7bd21ab060490774efc77c2275e9f"),
+    "onnx/duration_predictor.onnx": (3700147, "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db"),
+    "onnx/text_encoder.onnx": (36416150, "c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff"),
+    "onnx/tts.json": (8253, "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09"),
+    "onnx/unicode_indexer.json": (277676, "9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f"),
+    "onnx/vector_estimator.onnx": (256534781, "883ac868ea0275ef0e991524dc64f16b3c0376efd7c320af6b53f5b780d7c61c"),
+    "onnx/vocoder.onnx": (101424195, "085de76dd8e8d5836d6ca66826601f615939218f90e519f70ee8a36ed2a4c4ba"),
+    "voice_styles/F1.json": (292046, "bbdec6ee00231c2c742ad05483df5334cab3b52fda3ba38e6a07059c4563dbc2"),
+}
 KOTOBA_WHISPER = "kotoba-tech/kotoba-whisper-v2.0"
 WHISPER_TURBO = "openai/whisper-large-v3-turbo"
 STABLE_AUDIO_SMALL_SFX = "stabilityai/stable-audio-3-small-sfx"
@@ -376,6 +395,20 @@ def runtime_specs(
             )
         )
 
+    if "tts-supertonic" in components:
+        specs.append(
+            RuntimeSpec(
+                "tts-supertonic",
+                SUPERTONIC_RUNTIME_ID,
+                settings.repo_root / "runtimes" / SUPERTONIC_RUNTIME_ID / "requirements.txt",
+                1_500_000_000,
+                smoke_imports=("onnxruntime", "supertonic"),
+                prefetch_models=(SUPERTONIC_MODEL,),
+                required_terms=(SUPERTONIC_TERMS,),
+                installer="supertonic",
+            )
+        )
+
     if "tts-irodori" in components:
         specs.append(
             RuntimeSpec(
@@ -395,7 +428,7 @@ def runtime_specs(
 # GPU でだけ確かめた部品。CPU でも import はできるが、速さも出来も測っていない。
 GPU_ONLY_COMPONENTS = frozenset({"sfx-moss", "tts-irodori", "music"})
 STATUS_COMPONENTS = (
-    "core", "speech-essentials", "game-audio", "music", "sfx-moss", "tts-irodori",
+    "core", "speech-essentials", "game-audio", "music", "sfx-moss", "tts-irodori", "tts-supertonic",
     "speech-check",
 )
 
@@ -491,6 +524,15 @@ def plan(
     specs = runtime_specs(settings, profile, explicit)
     free = shutil.disk_usage(settings.data_dir).free
     terms = sorted({term for spec in specs for term in spec.required_terms})
+    warnings = []
+    if any(spec.component == "music" for spec in specs):
+        warnings.append(
+            "ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community License "
+            f"({ACEMUSIC_MODEL_URL}); the screens that use it link to {ACEMUSIC_SITE}. "
+            "Its output may not be used to train other models."
+        )
+    if SUPERTONIC_TERMS in terms:
+        warnings.append(f"Supertonic 3 fixed English voice is subject to OpenRAIL-M, including Attachment A: {SUPERTONIC_LICENSE_URL}")
     components: list[dict] = []
     for spec in specs:
         existing = next((item for item in components if item["id"] == spec.component), None)
@@ -518,15 +560,7 @@ def plan(
         "free_bytes": free,
         "required_bytes_estimate": sum(s.estimated_bytes for s in specs),
         "components": components,
-        "warnings": (
-            [
-                "ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community License "
-                f"({ACEMUSIC_MODEL_URL}); the screens that use it link to {ACEMUSIC_SITE}. "
-                "Its output may not be used to train other models."
-            ]
-            if any(s.component == "music" for s in specs)
-            else []
-        ),
+        "warnings": warnings,
         "blockers": ([reason] if (reason := _retired_setup_reason(profile, explicit)) else _blockers(specs)),
         "terms": terms,
     }
@@ -600,6 +634,9 @@ def _fingerprint(spec: RuntimeSpec) -> str:
         if model in MODEL_REVISIONS:
             h.update(b"@")
             h.update(MODEL_REVISIONS[model].encode())
+    if spec.installer == "supertonic":
+        h.update(SUPERTONIC_REVISION.encode())
+        h.update(json.dumps(SUPERTONIC_FILES, sort_keys=True).encode())
     if spec.installer == "acemusic":
         # この runtime は uv が取る Python 3.14 で、核の Python には依らない。核の Python が変わるたびに
         # 20GB を作り直さない。作り方を決める固定値は入れる。
@@ -726,7 +763,13 @@ def _reusable_runtime(settings: Settings, spec: RuntimeSpec) -> dict | None:
         value = json.loads(metadata_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    return value if isinstance(value, dict) and value.get("fingerprint") == _fingerprint(spec) else None
+    if not isinstance(value, dict) or value.get("fingerprint") != _fingerprint(spec):
+        return None
+    if spec.installer == "supertonic" and not settings.setup_test_mode:
+        root = _supertonic_model_dir(settings)
+        if not _verified_supertonic_models(root):
+            return None
+    return value
 
 
 async def _provision_pip_runtime(
@@ -745,7 +788,11 @@ async def _provision_pip_runtime(
         await _run_process([str(python), "-c", code, *spec.smoke_imports], env=env)
     await _fetch_nltk_resources(python, spec, env)
     try:
-        models = await _prefetch_models(settings, python, spec, env)
+        models = (
+            await _install_supertonic_models(settings)
+            if spec.installer == "supertonic"
+            else await _prefetch_models(settings, python, spec, env)
+        )
     except SetupError as exc:
         hint = _gated_repo_hint(spec, str(exc))
         if hint is None:
@@ -795,6 +842,74 @@ def _sha256_of(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _supertonic_model_dir(settings: Settings) -> Path:
+    owned_root = settings.data_dir.resolve()
+    root = settings.models_dir / "supertonic-3"
+    if root.resolve() != owned_root / "models" / "supertonic-3":
+        raise SetupError("Supertonic model directory must stay inside SonicForge storage")
+    return root
+
+
+def _verified_supertonic_models(root: Path) -> bool:
+    try:
+        for name, (size, digest) in SUPERTONIC_FILES.items():
+            target = root / name
+            if target.resolve() != root.resolve() / name:
+                return False
+            if not target.is_file() or target.stat().st_size != size or _sha256_of(target) != digest:
+                return False
+        return True
+    except (OSError, RuntimeError):
+        return False
+
+
+async def _download_supertonic_file(client, name: str, path: Path, size: int, sha256: str) -> None:
+    # All path components here come from the constant manifest, not request parameters.
+    url = f"https://huggingface.co/{SUPERTONIC_MODEL}/resolve/{SUPERTONIC_REVISION}/{name}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    written = 0
+    async with client.stream("GET", url) as response:
+        response.raise_for_status()
+        with path.open("xb") as out:
+            async for chunk in response.aiter_bytes(1024 * 1024):
+                written += len(chunk)
+                if written > size:
+                    raise SetupError(f"Supertonic artifact exceeds expected size: {name}")
+                digest.update(chunk)
+                out.write(chunk)
+    if written != size or digest.hexdigest() != sha256:
+        raise SetupError(f"Supertonic artifact does not match the pinned digest: {name}")
+
+
+async def _install_supertonic_models(settings: Settings) -> list[dict]:
+    import httpx
+
+    target = _supertonic_model_dir(settings)
+    # Never replace an existing unknown tree containing unverified data or symlinks.
+    if target.exists() or target.is_symlink():
+        if not await asyncio.to_thread(_verified_supertonic_models, target):
+            raise SetupError("Existing Supertonic model directory did not verify; nothing was overwritten")
+    else:
+        stage = target.parent / f".supertonic-stage-{uuid.uuid4().hex}"
+        stage.mkdir(parents=False, exist_ok=False)
+        try:
+            async with httpx.AsyncClient(follow_redirects=True, timeout=60) as client:
+                for name, (size, digest) in SUPERTONIC_FILES.items():
+                    await _download_supertonic_file(client, name, stage / name, size, digest)
+            if target.exists() or target.is_symlink():
+                raise SetupError("Another operation installed a Supertonic model directory; no files were overwritten")
+            stage.rename(target)
+        finally:
+            if stage.exists():
+                shutil.rmtree(stage)
+    return [{
+        "repo": SUPERTONIC_MODEL, "revision": SUPERTONIC_REVISION, "snapshot": str(target),
+        "source": f"https://huggingface.co/{SUPERTONIC_MODEL}", "license": "openrail-m",
+        "license_url": SUPERTONIC_LICENSE_URL,
+    }]
 
 
 def _extract_acemusic_binary(archive: Path, target: Path) -> None:

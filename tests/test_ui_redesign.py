@@ -489,8 +489,8 @@ def test_lists_do_not_fetch_audio_until_play_is_pressed():
     assert "<audio" not in _read("src/batch.tsx")
 
 
-def test_irodori_is_default_and_moss_is_selected_explicitly():
-    """Irodori を標準の読み上げにし、MOSS は選んだ場合だけ使う。"""
+def test_speech_engines_match_language_and_moss_is_selected_explicitly():
+    """日本語は Irodori、英語は Supertonic、効果音は選択時に MOSS を使う。"""
     constants = _read("src/constants.ts")
     forms = _read("src/forms.tsx")
     messages = _read("src/messages.ts")
@@ -500,12 +500,14 @@ def test_irodori_is_default_and_moss_is_selected_explicitly():
     assert '{ id: "tts-irodori", profile: "tts-irodori" }' in constants
     assert '"hq-audio"' in constants
     assert "moss ? MOSS_SFX_ENGINE : null" in forms
-    assert "commonParts(expert ? form.common : defaultCommon(), IRODORI_ENGINE)" in forms
-    assert "input.emotion = instruction" in forms and 'content_language: "ja"' in forms
+    assert 'SUPERTONIC_ENGINE = "tts.supertonic"' in constants
+    assert 'const engine = english ? SUPERTONIC_ENGINE : japanese ? IRODORI_ENGINE : null' in forms
+    assert "input.emotion = instruction" in forms and "content_language: form.language" in forms
+    assert "disabled={gated || blocked}" in forms and "useEnglishBuiltin" in forms
     assert 'useGated(kind.task, moss ? MOSS_SFX_COMPONENT : undefined)' in forms
     assert "tts.qwen3" not in constants and "tts.gpt-sovits" not in constants
     # 日英の文言は読み上げ言語とは別に維持する。
-    for key in ("component.sfx-moss", "component.tts-irodori", "speak.irodoriOnly", "sfx.engine", "speak.emotion",
+    for key in ("component.sfx-moss", "component.tts-irodori", "component.tts-supertonic", "setup.termsSupertonic", "speak.irodoriOnly", "sfx.engine", "speak.emotion",
                 "model.OpenMOSS-Team/MOSS-SoundEffect-v2.0", "model.Aratako/Irodori-TTS-v4.1-Small", "setup.profile.hq-audio"):
         assert messages.count(f'"{key}"') == 2, key
 
@@ -526,10 +528,11 @@ def test_irodori_can_be_installed_from_where_it_is_chosen_and_used_two_ways():
     assert 'item.task === "system.setup"' in shared and "JobCard" in shared
     assert 'component === "tts-irodori"' in shared
     # 読み上げも声づくりも、準備していない場合は誘導を出して送信を止める。
-    for feature in (forms, voices):
-        assert 'useGated("speech.tts.synthesize")' in feature
-        assert '<SetupGate capability="speech.tts.synthesize" />' in feature
-    assert "disabled={gated}" in forms and "disabled={saving || gated}" in voices
+    assert 'useGated("speech.tts.synthesize", component)' in forms
+    assert '<SetupGate capability="speech.tts.synthesize" component={component} />' in forms
+    assert 'useGated("speech.tts.synthesize", IRODORI_COMPONENT)' in voices
+    assert '<SetupGate capability="speech.tts.synthesize" component={IRODORI_COMPONENT} />' in voices
+    assert "disabled={gated || blocked}" in forms and "disabled={saving || gated}" in voices
     assert "input.upload_id = reference.uploadId" in forms
     assert 'languages: ["ja"], engine_id: IRODORI_ENGINE' in voices
     assert 'type VoiceMethod = "design" | "clone"' in voices
@@ -551,4 +554,4 @@ def test_reading_dictionary_and_speech_check_reach_the_built_screen():
     assert "dictionary_candidates" in built and "data-candidate-add" in built
     # 辞書と検査はエキスパートの項目。既定（auto・辞書なし）のときは何も送らない。
     forms = _read("src/forms.tsx")
-    assert "expert && form.readingDictionaries.length" in forms and 'form.speechCheck !== "auto"' in forms
+    assert "expert && !english && form.readingDictionaries.length" in forms and 'form.speechCheck !== "auto"' in forms

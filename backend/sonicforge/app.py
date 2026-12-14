@@ -181,7 +181,7 @@ async def _prepare_task(
 def _health_item(component: dict[str, Any]) -> dict[str, Any]:
     state = str(component.get("state") or "missing")
     mapped = "ok" if state == "available" else "checking" if state == "installing" else "error" if state == "error" else "missing"
-    labels = {"core": "SonicForge core", "speech-essentials": "Speech Essentials", "tts-irodori": "Irodori-TTS", "game-audio": "Game Audio", "music": "Music"}
+    labels = {"core": "SonicForge core", "speech-essentials": "Speech Essentials", "tts-irodori": "Irodori-TTS", "tts-supertonic": "Supertonic 3 (English)", "game-audio": "Game Audio", "music": "Music"}
     detail = component.get("detail") or None
     return {"id": str(component["id"]), "label": labels.get(str(component["id"]), str(component["id"])), "state": mapped, "detail": str(detail)[:300] if detail else None}
 

@@ -6,7 +6,7 @@ import {
 } from "@forge/kit";
 import { api, encodeId, isSpeakableVoice, type Voice } from "./api";
 import { AudioInput, emptySlot, type AudioSlot } from "./AudioInput";
-import { IRODORI_ENGINE } from "./constants";
+import { IRODORI_COMPONENT, IRODORI_ENGINE } from "./constants";
 import { speakForm } from "./forms";
 import { SetupGate, useGated } from "./shared";
 import { app, loadVoices } from "./state";
@@ -19,7 +19,7 @@ export function VoiceSheet() {
   useLocale();
   const open = sheet.use((state) => state.open);
   const expert = useExpert();
-  const gated = useGated("speech.tts.synthesize");
+  const gated = useGated("speech.tts.synthesize", IRODORI_COMPONENT);
   const [method, setMethod] = useState<VoiceMethod>("design");
   const [name, setName] = useState("");
   const [instruction, setInstruction] = useState("");
@@ -75,7 +75,7 @@ export function VoiceSheet() {
         <Button onClick={close} disabled={saving}>{t("fk.back")}</Button>
         <Button variant="primary" disabled={saving || gated} data-voice-save onClick={() => void save()}>{t("fk.save")}</Button>
       </>}>
-      <SetupGate capability="speech.tts.synthesize" />
+      <SetupGate capability="speech.tts.synthesize" component={IRODORI_COMPONENT} />
       <Field label={t("voice.method")} hint={t(`voice.kind.${method}.hint`)}>
         <Chips label={t("voice.method")} value={method} onChange={(value) => { setMethod(value); setError(null); }}
           choices={[{ value: "design", label: t("voice.kind.design") }, { value: "clone", label: t("voice.kind.clone") }]} />
@@ -161,10 +161,10 @@ export function VoicesPanel({ onUse }: { onUse: () => void }) {
       }
     } finally { setBusy(false); }
   };
-  const use = (voice: Voice) => { speakForm.set({ voiceId: voice.id }); onUse(); };
+  const use = (voice: Voice) => { speakForm.set({ voiceId: voice.id, language: "ja" }); onUse(); };
   return (
     <Stack gap={5}>
-      <SetupGate capability="speech.tts.synthesize" />
+      <SetupGate capability="speech.tts.synthesize" component={IRODORI_COMPONENT} />
       <Section title={t("voice.title")} hint={t("voice.hint")}
         action={<Row wrap>
           {(selecting || voices.length > 0) && <Button size="sm" aria-pressed={selecting} disabled={busy} data-voice-select

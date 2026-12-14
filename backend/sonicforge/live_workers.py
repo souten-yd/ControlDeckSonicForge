@@ -11,7 +11,7 @@ from typing import Awaitable, Callable
 
 from .config import Settings
 from .live_host_session import LiveHostSession
-from .speech_policy import japanese_text
+from .speech_policy import SUPERTONIC_ENGINE, japanese_text, synthesis_language
 from .workers import (
     IRODORI_ENGINE,
     MAX_STDERR_TAIL_BYTES,
@@ -23,12 +23,49 @@ from .workers import (
     route,
 )
 
-UNSUPPORTED_TTS_LANGUAGE = "irodori_japanese_only"
+ENGLISH_TTS_ENGINE = SUPERTONIC_ENGINE
+UNSUPPORTED_TTS_LANGUAGE = "tts_language_unsupported"
+ENGLISH_VOICE_UNAVAILABLE = "english_saved_voice_unavailable"
+ENGLISH_TTS_UNAVAILABLE = "supertonic_unavailable"
 
 
-def can_speak_japanese(text: str | None, language: str | None = None) -> bool:
-    """Mirror the Irodori worker input guard before requesting a GPU."""
-    return language != "en" and bool(text and japanese_text(text))
+class LiveTtsUnavailable(WorkerError):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def prepare_live_tts_request(request: dict, *, language: str | None = None, fake: bool = False) -> dict:
+    """Choose a language-specific engine without substituting a selected voice."""
+    routing = dict(request.get("routing") or {})
+    if fake or routing.get("engine") == "fake":
+        return request
+    requested_language = language or request.get("content_language") or "auto"
+    inputs = request.get("input") or {}
+    text = str(inputs.get("text") or "")
+    japanese = japanese_text(text)
+    latin = any("a" <= char.lower() <= "z" for char in text)
+    original_language = synthesis_language(text, requested_language)
+    if original_language == "ja" and japanese:
+        return {**request, "content_language": "ja"}
+    if original_language != "en" or not latin or japanese:
+        raise LiveTtsUnavailable(UNSUPPORTED_TTS_LANGUAGE)
+    if any(inputs.get(field) for field in (
+        "voice_id", "reference_grant", "upload_id", "_internal_voice", "_internal_staged_input", "_internal_reference_audio"
+    )):
+        raise LiveTtsUnavailable(ENGLISH_VOICE_UNAVAILABLE)
+    return {**request, "content_language": "en", "routing": {
+        **routing, "engine": ENGLISH_TTS_ENGINE, "model": None, "device": "cpu",
+    }}
+
+
+async def execute_live_tts(request: dict, run, *args, **kwargs) -> WorkerResult:
+    try:
+        return await run(request, *args, **kwargs)
+    except (WorkerError, OSError):
+        if (request.get("routing") or {}).get("engine") != ENGLISH_TTS_ENGINE:
+            raise
+        raise LiveTtsUnavailable(ENGLISH_TTS_UNAVAILABLE) from None
 
 
 ProgressCallback = Callable[[float, str], Awaitable[None]]
@@ -112,8 +149,10 @@ class LiveWorkerPool:
             return self.settings.repo_root / "worker_packs/fake/live_worker.py"
         if key == "asr":
             return self.settings.repo_root / "worker_packs/whisper/live_worker.py"
-        if key == "tts" and engine_id == IRODORI_ENGINE:
-            return self.settings.repo_root / "worker_packs/irodori_tts/worker.py"
+        if key == "tts" and engine_id in {IRODORI_ENGINE, ENGLISH_TTS_ENGINE}:
+            # Both scripts support optional JSONL correlation for this pool.
+            folder = "supertonic_tts" if engine_id == ENGLISH_TTS_ENGINE else "irodori_tts"
+            return self.settings.repo_root / "worker_packs" / folder / "worker.py"
         raise WorkerError(f"unsupported live worker key: {key}")
 
     async def _evict(self, key: str) -> None:
@@ -174,7 +213,8 @@ class LiveWorkerPool:
                 return existing
             await self._evict(key)
 
-        await self._admit(key, request, fail_fast=fail_fast)
+        if engine_id != ENGLISH_TTS_ENGINE:
+            await self._admit(key, request, fail_fast=fail_fast)
         live_script = self._live_script(key, engine_id)
         if not live_script.is_file():
             await self.host_session.release_worker_lease(key)

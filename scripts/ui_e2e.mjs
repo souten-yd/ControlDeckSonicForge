@@ -89,6 +89,7 @@ if (run("main")) {
   await shot(page, `01-作る-話す-${tag}`);
 
   // 話す
+  await page.getByRole("radio", { name: "日本語", exact: true }).click();
   await page.fill("#speak-text", "こんにちは。新しい画面から読み上げています。");
   const speakRequest = page.waitForRequest((request) => request.url().endsWith("/addon/v1/tasks") && request.method() === "POST");
   await page.click("[data-form='speak'] [data-submit]");
@@ -120,6 +121,18 @@ if (run("main")) {
   await page.click("[data-use-voice]");
   check("声: 「この声で話す」で話す画面の声に入る", (await page.inputValue("#speak-voice")).startsWith("voice:"));
   await shot(page, `05-作る-話す-声を選択-${tag}`);
+  await page.getByRole("radio", { name: "英語", exact: true }).click();
+  await page.fill("#speak-text", "Hello. This is the built-in English voice.");
+  const speakSubmit = page.locator("[data-form='speak'] [data-submit]");
+  check("話す: 英語を選んでも既存の声は黙って変えない", (await page.inputValue("#speak-voice")).startsWith("voice:") && await speakSubmit.isDisabled());
+  await page.getByRole("button", { name: "英語の内蔵の声に切り替える", exact: true }).click();
+  check("話す: ユーザーが内蔵声を選んだ場合だけ解除", await page.inputValue("#speak-voice") === "");
+  const englishRequest = page.waitForRequest((request) => request.url().endsWith("/addon/v1/tasks") && request.method() === "POST");
+  await speakSubmit.click();
+  const englishBody = (await englishRequest).postDataJSON();
+  check("話す: Supertonic CPUへ英語と内蔵声の指定を送る", englishBody.routing.engine === "tts.supertonic" && englishBody.routing.device === "cpu" && englishBody.content_language === "en" && !englishBody.input.voice_id);
+  await waitResult(page);
+
 
   // 文字起こし
   await purpose(page, "transcribe");

@@ -7,7 +7,7 @@ import {
 } from "@forge/kit";
 import { api, assetContentUrl, encodeId, host, prefs, type Asset, type DeliveryProfile, type SetupPlan } from "./api";
 import { BatchPanel } from "./batch";
-import { ACEMUSIC_SITE, ACEMUSIC_TERMS, DELETE_MAX, DOWNLOAD_MAX, LIBRARY_FILTERS, PURPOSES, SETUP_COMPONENTS, SETUP_PROFILES, STABILITY_TERMS, type PurposeId } from "./constants";
+import { ACEMUSIC_SITE, ACEMUSIC_TERMS, DELETE_MAX, DOWNLOAD_MAX, LIBRARY_FILTERS, PURPOSES, SETUP_COMPONENTS, SETUP_PROFILES, STABILITY_TERMS, SUPERTONIC_TERMS, type PurposeId } from "./constants";
 import { MusicForm, SfxForm, SpeakForm, TranscribeForm } from "./forms";
 import { ChatPanel, MeetingPanel } from "./live";
 import { PipelinePanel } from "./pipeline";
@@ -251,6 +251,7 @@ export function SettingsView() {
   const expert = useExpert();
   const [terms, setTerms] = useState(false);
   const [aceTerms, setAceTerms] = useState(false);
+  const [supertonicTerms, setSupertonicTerms] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const persistent = prefs.persistent();
   useEffect(() => { void loadCredentials(); }, []);
@@ -264,6 +265,10 @@ export function SettingsView() {
     if (profile === "music" || profile === "full-studio") {
       if (!aceTerms && !componentState("music").available) { setError({ code: "terms_required" }); return; }
       accepted.push(ACEMUSIC_TERMS);
+    }
+    if (profile === "tts-supertonic") {
+      if (!supertonicTerms && !componentState("tts-supertonic").available) { setError({ code: "terms_required" }); return; }
+      accepted.push(SUPERTONIC_TERMS);
     }
     try {
       setError(null);
@@ -290,16 +295,23 @@ export function SettingsView() {
             const state = componentState(component.id);
             const needsTerms = component.id === "game-audio" && state.known && !state.available;
             const needsAceTerms = component.id === "music" && state.known && !state.available;
+            const needsSupertonicTerms = component.id === "tts-supertonic" && state.known && !state.available;
             return (
               <ListItem key={component.id} align="start" title={<Row>{t(`component.${component.id}`)}<Badge tone={state.tone}>{state.label}</Badge></Row>} sub={t(`component.${component.id}.detail`)}
                 side={component.profile && state.known ? (
                   !state.available
-                    ? <Button size="sm" variant="primary" data-setup={component.id} disabled={Boolean(setupJobs)} onClick={() => void apply(component.profile!, "apply")}>{t("setup.start")}</Button>
+                    ? <Button size="sm" variant="primary" data-setup={component.id} disabled={Boolean(setupJobs) || (needsSupertonicTerms && !supertonicTerms)} onClick={() => void apply(component.profile!, "apply")}>{t("setup.start")}</Button>
                     : expert ? <>
                       <Button size="sm" disabled={Boolean(setupJobs)} onClick={() => void apply(component.profile!, "repair")}>{t("setup.repair")}</Button>
                       <Button size="sm" disabled={Boolean(setupJobs)} onClick={() => void apply(component.profile!, "update")}>{t("setup.update")}</Button>
                     </> : undefined
                 ) : undefined}>
+                {needsSupertonicTerms && (
+                  <Stack gap={2} style={{ marginTop: 8 }}>
+                    <p className="fk-hint"><a href="https://huggingface.co/supertone-oss-archive/supertonic-3/blob/aafc6e32416a594460b32413efc49d7fe4ce6d46/LICENSE" target="_blank" rel="noreferrer noopener">OpenRAIL-M</a></p>
+                    <Checkbox checked={supertonicTerms} onChange={setSupertonicTerms}>{t("setup.termsSupertonic")}</Checkbox>
+                  </Stack>
+                )}
                 {needsAceTerms && (
                   <Stack gap={2} style={{ marginTop: 8 }}>
                     <Checkbox checked={aceTerms} onChange={setAceTerms}>{t("setup.termsAceMusic")}</Checkbox>

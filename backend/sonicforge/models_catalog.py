@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from .capabilities import _state
 from .config import Settings
 from .workers import ACEMUSIC_ENGINE
+from .speech_policy import SUPERTONIC_ENGINE, SUPERTONIC_REPO
 from .setup import (
     ACEMUSIC_LICENSE_ID,
     ACEMUSIC_MODEL,
@@ -59,6 +60,14 @@ ACEMUSIC_ENGINE_ID = ACEMUSIC_ENGINE
 
 # 出所の表示（ライセンスの第 3 節）。ACE Music を使う画面・結果に出す。画面はこれを読む。
 ENGINE_ATTRIBUTION: dict[str, dict[str, str]] = {
+    SUPERTONIC_ENGINE: {
+        "text": "Supertonic 3 (Supertone)",
+        "url": "https://huggingface.co/supertone-oss-archive/supertonic-3",
+        "model": SUPERTONIC_REPO,
+        "model_url": "https://huggingface.co/supertone-oss-archive/supertonic-3",
+        "license": "OpenRAIL-M",
+        "license_id": "supertonic-3-openrail-m",
+    },
     ACEMUSIC_ENGINE_ID: {
         "text": "ACE Music",
         "url": ACEMUSIC_SITE,
@@ -70,6 +79,7 @@ ENGINE_ATTRIBUTION: dict[str, dict[str, str]] = {
 }
 
 OPTIONAL_ENGINES: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
+    "speech.tts.synthesize": ((SUPERTONIC_ENGINE, "tts-supertonic", (SUPERTONIC_REPO,)),),
     "audio.sfx.generate": (("audio.moss-sfx", "sfx-moss", (MOSS_SFX,)),),
     "audio.ambience.generate": (("audio.moss-sfx", "sfx-moss", (MOSS_SFX,)),),
 }
@@ -105,11 +115,14 @@ def model_document(
             }
             if engine_id in ENGINE_ATTRIBUTION:
                 item["attribution"] = ENGINE_ATTRIBUTION[engine_id]
+            if engine_id == SUPERTONIC_ENGINE:
+                item["languages"] = ["en"]
+                item["built_in_voice"] = "F1"
             optional.append(item)
-        if optional and task != "speech.tts.synthesize":
-            entry["engines"] = [
-                {"id": TASK_ENGINE[task], "installed": ready, "models": entry["models"]},
-                *optional,
-            ]
+        if optional:
+            primary = {"id": TASK_ENGINE[task], "installed": ready, "models": entry["models"]}
+            if task == "speech.tts.synthesize":
+                primary["languages"] = ["ja"]
+            entry["engines"] = [primary, *optional]
         tasks.append(entry)
     return {"tasks": tasks}

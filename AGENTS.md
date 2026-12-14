@@ -123,7 +123,7 @@ asset.pack.*
 
 Japanese and English are first-class product languages. `ui_locale`, `content_language`, and voice language metadata are separate concepts.
 
-Irodori-TTS is the active Japanese-only speech synthesis engine; Whisper ASR remains Japanese and English. See `docs/22-irodori-only-speech.md` for retirement compatibility and storage maintenance.
+Irodori-TTS handles Japanese speech synthesis, opt-in CPU Supertonic 3 handles English with a stock voice, and Whisper ASR remains Japanese and English. See `docs/22-irodori-only-speech.md` for retirement compatibility and storage maintenance.
 
 Do not force the same ASR model for Japanese and English. Route by measured language/task quality.
 

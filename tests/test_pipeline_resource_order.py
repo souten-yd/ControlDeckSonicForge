@@ -48,7 +48,7 @@ async def test_asr_ai_tts_releases_between_stages(env, monkeypatch, old_tts):
             return httpx.Response(200, content=audio_bytes)
         if path.endswith('/ai/complete'):
             order.append('ai.complete')
-            return httpx.Response(200, json={'content': 'AI reply', 'capability': 'text.generate'})
+            return httpx.Response(200, json={'content': '日本語の返事です。', 'capability': 'text.generate'})
         if path.endswith('/ai/release'):
             order.append('ai.release')
             return httpx.Response(200, json={'released': True, 'reason': 'released', 'freed_bytes': 1})
@@ -242,7 +242,7 @@ def test_only_speech_engines_are_kept_loaded():
     from sonicforge.workers import _WARM_ENGINES
 
     assert _WARM_ENGINES == {
-        "asr.whisper", "tts.irodori", "music.acemusic-v1-flash",
+        "asr.whisper", "tts.irodori", "tts.supertonic", "music.acemusic-v1-flash",
     }
 
 

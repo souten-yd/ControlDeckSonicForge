@@ -111,6 +111,13 @@ export function capabilityOf(state: AppState, id: string | undefined) {
 export function setupNeededFor(state: AppState, capabilityId: string | undefined, engineComponent?: string): string | null {
   // 別の部品で動く engine を選んでいるときは、その部品だけで判定する（game-audio が無くても MOSS が入っていれば作れる）。
   if (engineComponent) {
+    if (engineComponent === "tts-irodori" || engineComponent === "tts-supertonic") {
+      const language = engineComponent === "tts-irodori" ? "ja" : "en";
+      const availability = capabilityOf(state, "speech.tts.synthesize")?.features?.availability;
+      if (availability && typeof availability === "object" && language in availability) {
+        return (availability as Record<string, unknown>)[language] === true ? null : engineComponent;
+      }
+    }
     if (!state.setup) return null;
     return state.setup.components.find((item) => item.id === engineComponent)?.state === "available" ? null : engineComponent;
   }

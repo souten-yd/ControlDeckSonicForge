@@ -57,7 +57,9 @@ def test_irodori_worker_is_cache_only_after_provisioning(env):
     assert worker_env["TRANSFORMERS_OFFLINE"] == "1"
 
 
-def test_other_workers_do_not_inherit_stable_audio_offline_policy(env):
+def test_other_workers_do_not_inherit_stable_audio_offline_policy(env, monkeypatch):
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
     settings = load_settings()
 
     worker_env = _worker_environment(settings, "asr.whisper")

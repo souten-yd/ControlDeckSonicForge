@@ -788,7 +788,9 @@ async def _run_task(
     progress_window: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     payload, hosted = await _prepare_task(request, body, detached_host_job=detached_host_job)
-    if hosted is not None:
+    # 共有の門と区間は、1 つの Host Job にぶら下がる batch のためのもの。別の Add-on から委譲された batch では
+    # 件ごとに自分の Host Job ができるので、それぞれが 0〜1 と終わりを自分で報告する。
+    if hosted is not None and not hosted.owns_terminal:
         if gate is not None:
             hosted.gate = gate
         if progress_window is not None:

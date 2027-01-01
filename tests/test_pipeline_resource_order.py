@@ -291,7 +291,7 @@ def test_gpu_wait_gives_up_on_its_own_when_the_host_never_expires_it(env, monkey
 
     manager.host_client = Host()
     monkeypatch.setattr(manager, "_gpu_required", lambda request: True)
-    monkeypatch.setattr(manager, "_resource_estimate", lambda request, job: {"max_wait_sec": 0})
+    monkeypatch.setattr(manager, "_resource_estimate", lambda request, job: {"max_wait_sec": 0.01})   # 0 は既定の 300 秒に読み替わる
     monkeypatch.setattr(jobs_mod, "RESOURCE_WAIT_GRACE_SEC", 0.0)
 
     async def no_set(job_id, **values):

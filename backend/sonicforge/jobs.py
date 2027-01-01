@@ -398,7 +398,9 @@ class JobManager:
         # batch の途中の件が終わっても Host Job は終わらない。門から見れば
         # 「区間の終わり」でしかないので、間隔の免除は最後の件にだけ与える。
         final = terminal and execution.progress_offset + execution.progress_span >= 1.0
-        if not execution.gate.accept(progress, terminal=final, now=now):
+        # 自分が作った Host Job の終わりは門で捨てない。捨てると Host では実行中のまま残り、同時に持てる数
+        # （1 人 8 件）を使い切って、次の Job の作成が 429 で断られる。
+        if not execution.gate.accept(progress, terminal=final, now=now) and not (terminal and execution.owns_terminal):
             return
         progress = execution.gate.last_progress
         payload: dict[str, Any] = {

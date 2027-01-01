@@ -618,6 +618,38 @@ def test_batch_progress_is_monotonic_and_does_not_claim_completion_midway(env):
     phases=[payload["phase"] for payload in sent]
     assert "complete" not in phases[:-1],phases
 
+def test_a_delegated_batch_finishes_every_host_job_it_created(env,monkeypatch):
+    """別の Add-on から委譲された batch は、件ごとに Host Job ができる。途中の件の終わりを間隔の門で捨てると、
+    Host では実行中のまま残り、同時に持てる 8 件を使い切って 9 件目から 429 で断られる（2027-01-01 TaleForge の長い本）。"""
+    entry=load_app()
+    import sonicforge.app as m
+    from sonicforge.jobs import HostedExecution
+    import itertools
+    sent={}; ids=itertools.count()
+
+    class Client:
+        async def update_job(self,identity,host_job_id,payload):
+            sent.setdefault(host_job_id,[]).append(payload); return {}
+
+    prepare=m._prepare_task
+    async def delegated(request,body,**kwargs):
+        payload,_=await prepare(request,body,**kwargs)
+        return payload,HostedExecution(identity=object(),host_job_id=f"host-{next(ids)}",owns_terminal=True)
+
+    async def no_lease(*args,**kwargs): return None
+    monkeypatch.setattr(m,"_prepare_task",delegated)
+    for name in ("_acquire_host_resource","_release_host_resource"):
+        if hasattr(m.jobs,name): monkeypatch.setattr(m.jobs,name,no_lease)
+    with TestClient(entry.app) as c:
+        monkeypatch.setattr(m.jobs,"host_client",Client())
+        item={"task":"audio.sfx.generate","input":{"prompt":"足音","duration_sec":2},"routing":{"engine":"fake","model":None,"device":"auto"}}
+        response=c.post('/addon/v1/agent/generate/batch',json={"items":[item]*4})
+        assert response.status_code==200,response.text
+    assert len(sent)==4,sent.keys()
+    for name,payloads in sent.items():
+        assert payloads[-1].get("status") in ("succeeded","failed"),(name,payloads[-1])
+        assert payloads[-1]["progress"]=={"completed":1000,"total":1000},(name,payloads[-1])
+
 def test_batch_keeps_the_audio_engine_loaded_and_drops_it_before_reporting_done(env,monkeypatch):
     """batch の間はモデルを降ろさない。抜けるときは、抱えていたぶんを自分で降ろす
     ——抱えたまま「終わった」と言うと、次に来た要求は空いていない GPU を待つ。"""
